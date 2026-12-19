@@ -1,0 +1,474 @@
+import asyncio
+import csv
+import io
+import json
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps
+from pydantic import BaseModel
+
+from app.db import BASE_DIR, DATA_DIR, get_conn, get_stats, init_db, row_to_card, utc_now
+from app.tcg_api import lookup_and_verify_card, search_cards_manual
+from app.vision import analyze_batch_image, deep_inspect_card
+
+load_dotenv(BASE_DIR / ".env")
+init_db()
+
+app = FastAPI(title="PokéBatch", version="1.0.0")
+
+app.mount("/data", StaticFiles(directory=str(DATA_DIR)), name="data")
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+
+def _normalize_jpeg(raw_bytes: bytes, max_dim: int = 2048, quality: int = 88) -> tuple[bytes, Image.Image]:
+    img = Image.open(io.BytesIO(raw_bytes))
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    if max(img.size) > max_dim:
+        img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality, optimize=True)
+    return buf.getvalue(), img
+
+
+def _crop_card(img: Image.Image, bbox: list[int], out_path: Path) -> str:
+    w, h = img.size
+    if not isinstance(bbox, list) or len(bbox) != 4:
+        return ""
+    ymin, xmin, ymax, xmax = [max(0, min(1000, int(v))) for v in bbox]
+    if ymax <= ymin or xmax <= xmin:
+        return ""
+    pad_y = int((ymax - ymin) * 0.04)
+    pad_x = int((xmax - xmin) * 0.04)
+    left = max(0, int((xmin - pad_x) / 1000 * w))
+    top = max(0, int((ymin - pad_y) / 1000 * h))
+    right = min(w, int((xmax + pad_x) / 1000 * w))
+    bottom = min(h, int((ymax + pad_y) / 1000 * h))
+    if (right - left) < 20 or (bottom - top) < 20:
+        return ""
+    crop = img.crop((left, top, right, bottom))
+    crop.thumbnail((640, 900), Image.Resampling.LANCZOS)
+    crop.save(out_path, format="JPEG", quality=88, optimize=True)
+    return f"/data/crops/{out_path.name}"
+
+
+def _merge_fake_risk(ai_risk: str, db_escalate: str | None) -> str:
+    rank = {"authentic": 0, "check_closely": 1, "suspect_fake": 2}
+    r1 = rank.get(ai_risk, 1)
+    r2 = rank.get(db_escalate or "authentic", 0)
+    inv = {0: "authentic", 1: "check_closely", 2: "suspect_fake"}
+    return inv[max(r1, r2)]
+
+
+@app.get("/")
+async def index():
+    return FileResponse(BASE_DIR / "static" / "index.html")
+
+
+@app.get("/api/health")
+async def health():
+    with get_conn() as conn:
+        stats = get_stats(conn)
+    return {"ok": True, "stats": stats}
+
+
+@app.post("/api/scan-batch")
+async def scan_batch(image: UploadFile = File(...)):
+    raw = await image.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty image upload")
+
+    try:
+        jpeg_bytes, pil_img = _normalize_jpeg(raw, max_dim=2048, quality=88)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid image: {e}")
+
+    batch_uid = uuid.uuid4().hex[:12]
+    batch_file = DATA_DIR / "batches" / f"batch_{batch_uid}.jpg"
+    batch_file.write_bytes(jpeg_bytes)
+    batch_web_path = f"/data/batches/{batch_file.name}"
+
+    async with httpx.AsyncClient() as client:
+        try:
+            ai_result = await analyze_batch_image(client, jpeg_bytes, "image/jpeg")
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"Vision analysis failed: {e}")
+
+        detected = ai_result.get("cards") or []
+        if not detected:
+            return {
+                "batch_id": None,
+                "image_path": batch_web_path,
+                "cards": [],
+                "card_count": 0,
+                "total_value": 0.0,
+                "flagged_count": 0,
+                "spoken_summary": "No cards detected in frame. Adjust lighting or layout and try again.",
+                "frame_notes": ai_result.get("frame_notes", ""),
+            }
+
+        lookup_tasks = [
+            lookup_and_verify_card(
+                client,
+                name=c.get("name", ""),
+                card_number=c.get("card_number", ""),
+                set_total=c.get("set_total", ""),
+                set_name_guess=c.get("set_name_guess", ""),
+                hp=c.get("hp", ""),
+                variant=c.get("variant", "normal"),
+                edition=c.get("edition", ""),
+            )
+            for c in detected
+        ]
+        verifications = await asyncio.gather(*lookup_tasks)
+
+    now = utc_now()
+    saved_cards: list[dict[str, Any]] = []
+    total_value = 0.0
+    flagged_count = 0
+    suspect_slots: list[str] = []
+    low_conf_slots: list[str] = []
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO batches (created_at, image_path, raw_ai_json) VALUES (?, ?, ?)",
+            (now, batch_web_path, json.dumps(ai_result)),
+        )
+        batch_id = cur.lastrowid
+
+        for idx, (c, ver) in enumerate(zip(detected, verifications)):
+            crop_name = f"b{batch_id}_{idx}_{uuid.uuid4().hex[:6]}.jpg"
+            crop_web_path = _crop_card(pil_img, c.get("bbox") or [], DATA_DIR / "crops" / crop_name)
+
+            best = ver.get("best") or {}
+            ai_reasons = list(c.get("fake_reasons") or [])
+            db_flags = list(ver.get("db_fake_flags") or [])
+            all_reasons = ai_reasons + db_flags
+            merged_risk = _merge_fake_risk(c.get("fake_risk", "authentic"), ver.get("escalate_risk"))
+
+            market_price = best.get("market_price")
+            if market_price is not None:
+                total_value += float(market_price)
+
+            if merged_risk in ("suspect_fake", "check_closely"):
+                flagged_count += 1
+            if merged_risk == "suspect_fake":
+                suspect_slots.append(f"{c.get('slot_label', 'card')} {c.get('name', '')}".strip())
+            if float(c.get("confidence", 0.0)) < 0.72:
+                low_conf_slots.append(c.get("slot_label") or c.get("name") or f"card {idx+1}")
+
+            cur_card = conn.execute(
+                """
+                INSERT INTO cards (
+                    batch_id, created_at, slot_label, crop_path, bbox_json,
+                    name, hp, card_number, set_total, set_name, set_code, rarity,
+                    variant, edition, language, confidence,
+                    condition_estimate, condition_notes, worth_grading, grading_notes,
+                    fake_risk, fake_reasons_json,
+                    tcg_id, official_name, official_set_name, official_number,
+                    official_hp, official_rarity, official_image_url, tcgplayer_url,
+                    price_variant, market_price, low_price, mid_price, high_price,
+                    price_updated_at, candidates_json
+                ) VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?,
+                    ?, ?
+                )
+                """,
+                (
+                    batch_id,
+                    now,
+                    c.get("slot_label", ""),
+                    crop_web_path,
+                    json.dumps(c.get("bbox") or []),
+                    c.get("name", "Unknown Card"),
+                    str(c.get("hp") or ""),
+                    str(c.get("card_number") or ""),
+                    str(c.get("set_total") or ""),
+                    c.get("set_name_guess", ""),
+                    c.get("set_code_guess", ""),
+                    c.get("rarity_guess", ""),
+                    c.get("variant", "normal"),
+                    c.get("edition", "Modern"),
+                    c.get("language", "English"),
+                    float(c.get("confidence") or 0.0),
+                    c.get("condition_estimate", "NM"),
+                    c.get("condition_notes", ""),
+                    1 if c.get("worth_grading") else 0,
+                    c.get("grading_notes", ""),
+                    merged_risk,
+                    json.dumps(all_reasons),
+                    best.get("tcg_id", ""),
+                    best.get("name", ""),
+                    best.get("set_name", ""),
+                    best.get("number", ""),
+                    best.get("hp", ""),
+                    best.get("rarity", ""),
+                    best.get("image_url", ""),
+                    best.get("tcgplayer_url", ""),
+                    best.get("price_variant", ""),
+                    best.get("market_price"),
+                    best.get("low_price"),
+                    best.get("mid_price"),
+                    best.get("high_price"),
+                    best.get("price_updated_at", ""),
+                    json.dumps(ver.get("candidates") or []),
+                ),
+            )
+            row = conn.execute("SELECT * FROM cards WHERE id = ?", (cur_card.lastrowid,)).fetchone()
+            saved_cards.append(row_to_card(row))
+
+        total_value = round(total_value, 2)
+        n = len(saved_cards)
+        plural = "card" if n == 1 else "cards"
+        spoken_parts = [f"Done! Logged {n} {plural}, ${total_value:.2f} total."]
+        if suspect_slots:
+            spoken_parts.append(f"Warning: possible fake detected on {', '.join(suspect_slots[:2])}.")
+        elif flagged_count > 0:
+            spoken_parts.append(f"{flagged_count} flagged for a closer look.")
+        if low_conf_slots and not suspect_slots:
+            spoken_parts.append(f"Check glare on {', '.join(low_conf_slots[:2])}.")
+        spoken_parts.append("Swap for the next batch.")
+        spoken_summary = " ".join(spoken_parts)
+
+        conn.execute(
+            "UPDATE batches SET card_count=?, total_value=?, flagged_count=?, summary_text=? WHERE id=?",
+            (n, total_value, flagged_count, spoken_summary, batch_id),
+        )
+        stats = get_stats(conn)
+
+    return {
+        "batch_id": batch_id,
+        "image_path": batch_web_path,
+        "cards": saved_cards,
+        "card_count": len(saved_cards),
+        "total_value": total_value,
+        "flagged_count": flagged_count,
+        "spoken_summary": spoken_summary,
+        "stats": stats,
+    }
+
+
+@app.get("/api/cards")
+async def list_cards(
+    q: str = Query(default=""),
+    filter: str = Query(default="all"),
+    limit: int = Query(default=200, le=1000),
+):
+    where = []
+    params: list[Any] = []
+    if q.strip():
+        like = f"%{q.strip()}%"
+        where.append("(name LIKE ? OR official_name LIKE ? OR set_name LIKE ? OR official_set_name LIKE ? OR card_number LIKE ?)")
+        params.extend([like, like, like, like, like])
+    if filter == "flagged":
+        where.append("(user_auth_status = 'confirmed_fake' OR (user_auth_status = '' AND fake_risk IN ('suspect_fake', 'check_closely')))")
+    elif filter == "high_value":
+        where.append("COALESCE(market_price, 0) >= 10.0")
+    elif filter == "grading":
+        where.append("worth_grading = 1")
+    elif filter == "review":
+        where.append("(market_price IS NULL OR confidence < 0.72)")
+
+    sql = "SELECT * FROM cards"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+
+    with get_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+        stats = get_stats(conn)
+    return {"cards": [row_to_card(r) for r in rows], "stats": stats}
+
+
+class CardPatch(BaseModel):
+    condition_estimate: str | None = None
+    variant: str | None = None
+    quantity: int | None = None
+    notes: str | None = None
+    user_auth_status: str | None = None
+    worth_grading: bool | None = None
+    select_candidate_id: str | None = None
+    candidate_override: dict[str, Any] | None = None
+
+
+@app.patch("/api/cards/{card_id}")
+async def patch_card(card_id: int, body: CardPatch):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Card not found")
+        card = row_to_card(row)
+
+        updates: dict[str, Any] = {}
+        if body.condition_estimate is not None:
+            updates["condition_estimate"] = body.condition_estimate
+        if body.variant is not None:
+            updates["variant"] = body.variant
+        if body.quantity is not None:
+            updates["quantity"] = max(1, int(body.quantity))
+        if body.notes is not None:
+            updates["notes"] = body.notes
+        if body.user_auth_status is not None:
+            updates["user_auth_status"] = body.user_auth_status
+        if body.worth_grading is not None:
+            updates["worth_grading"] = 1 if body.worth_grading else 0
+
+        chosen = None
+        if body.candidate_override:
+            chosen = body.candidate_override
+        elif body.select_candidate_id:
+            for cand in card.get("candidates") or []:
+                if cand.get("tcg_id") == body.select_candidate_id:
+                    chosen = cand
+                    break
+
+        if chosen:
+            updates.update(
+                {
+                    "tcg_id": chosen.get("tcg_id", ""),
+                    "official_name": chosen.get("name", ""),
+                    "official_set_name": chosen.get("set_name", ""),
+                    "official_number": chosen.get("number", ""),
+                    "official_hp": chosen.get("hp", ""),
+                    "official_rarity": chosen.get("rarity", ""),
+                    "official_image_url": chosen.get("image_url", ""),
+                    "tcgplayer_url": chosen.get("tcgplayer_url", ""),
+                    "price_variant": chosen.get("price_variant", ""),
+                    "market_price": chosen.get("market_price"),
+                    "low_price": chosen.get("low_price"),
+                    "mid_price": chosen.get("mid_price"),
+                    "high_price": chosen.get("high_price"),
+                    "price_updated_at": chosen.get("price_updated_at", ""),
+                }
+            )
+
+        if updates:
+            cols = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(f"UPDATE cards SET {cols} WHERE id = ?", [*updates.values(), card_id])
+
+        new_row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        stats = get_stats(conn)
+    return {"card": row_to_card(new_row), "stats": stats}
+
+
+@app.post("/api/cards/{card_id}/deep-inspect")
+async def card_deep_inspect(
+    card_id: int,
+    front: UploadFile = File(...),
+    back: UploadFile | None = File(default=None),
+):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Card not found")
+        card = row_to_card(row)
+
+    front_raw = await front.read()
+    front_jpg, _ = _normalize_jpeg(front_raw, max_dim=1800, quality=92)
+    back_jpg = None
+    if back is not None:
+        back_raw = await back.read()
+        if back_raw:
+            back_jpg, _ = _normalize_jpeg(back_raw, max_dim=1800, quality=92)
+
+    async with httpx.AsyncClient() as client:
+        try:
+            report = await deep_inspect_card(client, front_jpg, back_jpg, card)
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"Deep inspection failed: {e}")
+
+    verdict = report.get("verdict", "check_closely")
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE cards SET deep_inspect_json = ?, fake_risk = ? WHERE id = ?",
+            (json.dumps(report), verdict, card_id),
+        )
+        new_row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        stats = get_stats(conn)
+    return {"card": row_to_card(new_row), "report": report, "stats": stats}
+
+
+@app.get("/api/search-tcg")
+async def search_tcg(q: str = Query(min_length=2)):
+    async with httpx.AsyncClient() as client:
+        results = await search_cards_manual(client, q)
+    return {"results": results}
+
+
+@app.delete("/api/cards/{card_id}")
+async def delete_card(card_id: int):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM cards WHERE id = ?", (card_id,))
+        stats = get_stats(conn)
+    return {"ok": True, "stats": stats}
+
+
+@app.get("/api/batches")
+async def list_batches(limit: int = Query(default=30, le=100)):
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, created_at, image_path, card_count, total_value, flagged_count, summary_text FROM batches ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return {"batches": [dict(r) for r in rows]}
+
+
+@app.delete("/api/batches/{batch_id}")
+async def undo_batch(batch_id: int):
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM batches WHERE id = ?", (batch_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Batch not found")
+        conn.execute("DELETE FROM batches WHERE id = ?", (batch_id,))
+        stats = get_stats(conn)
+    return {"ok": True, "stats": stats}
+
+
+@app.get("/api/export.csv")
+async def export_csv():
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM cards ORDER BY id DESC").fetchall()
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow([
+        "id", "created_at", "name", "official_name", "set_name", "card_number",
+        "variant", "edition", "condition", "quantity",
+        "price_variant", "market_price", "low_price", "mid_price", "high_price",
+        "fake_risk", "user_auth_status", "fake_reasons", "worth_grading", "notes", "tcgplayer_url"
+    ])
+    for r in rows:
+        c = row_to_card(r)
+        writer.writerow([
+            c["id"], c["created_at"], c["name"], c["official_name"],
+            c["official_set_name"] or c["set_name"],
+            c["official_number"] or c["card_number"],
+            c["variant"], c["edition"], c["condition_estimate"], c["quantity"],
+            c["price_variant"], c["market_price"] if c["market_price"] is not None else "",
+            c["low_price"] if c["low_price"] is not None else "",
+            c["mid_price"] if c["mid_price"] is not None else "",
+            c["high_price"] if c["high_price"] is not None else "",
+            c["fake_risk"], c["user_auth_status"], "; ".join(c["fake_reasons"]),
+            "Yes" if c["worth_grading"] else "No", c["notes"], c["tcgplayer_url"],
+        ])
+
+    out.seek(0)
+    return StreamingResponse(
+        iter([out.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=pokebatch-catalog.csv"},
+    )
