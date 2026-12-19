@@ -303,3 +303,70 @@ function openInspector(c) {
   });
 }
 fetch("/api/health").then((r) => r.json()).then((d) => updateHeaderStats(d.stats)).catch(() => {});
+
+function openSkanitExportModal() {
+  let backupFile = null;
+  let parsedCols = [];
+  $("modal-body").innerHTML =
+    '<div class="modal-head"><div><div style="font-size:18px;font-weight:800;">Export to Skanit</div><div style="font-size:12px;color:var(--muted);">Generates a Skanit-compatible JSON using exact TCGdex card IDs.</div></div><button class="btn sm" id="sk-close">Close</button></div>' +
+    '<div class="box"><div style="font-weight:700;font-size:13px;">1. Optional: Merge into existing Skanit backup (recommended)</div><div style="font-size:12px;color:var(--muted);">Upload your latest skanit_backup_*.json so your new PokéBatch cards are appended without overwriting existing Skanit collections.</div><label class="btn sm" style="cursor:pointer;align-self:flex-start;">Choose Skanit Backup JSON <input type="file" id="sk-backup" accept=".json,application/json" style="display:none" /></label><div id="sk-backup-info" style="font-size:12px;color:var(--muted);">No backup selected (will export standalone Skanit JSON).</div></div>' +
+    '<div class="box"><div style="font-weight:700;font-size:13px;">2. Target Skanit Collection</div><label class="field">Destination Collection<select id="sk-col-select" class="select-input"><option value="">+ Create new collection</option></select></label><label class="field" id="sk-new-col-wrap">New Collection Name<input type="text" id="sk-col-name" class="text-input" value="PokéBatch Import" /></label><label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:4px;"><input type="checkbox" id="sk-excl-suspect" checked /> Skip cards flagged as Suspect Fake (Confirmed Fakes are always skipped)</label></div>' +
+    '<div id="sk-status" style="font-size:12px;color:var(--muted);"></div>' +
+    '<div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn primary" style="flex:0;padding:10px 18px;font-size:13px;" id="sk-download">Download Skanit JSON</button></div>';
+  $("modal-backdrop").classList.add("open");
+  $("sk-close").addEventListener("click", closeModal);
+  $("sk-col-select").addEventListener("change", () => {
+    $("sk-new-col-wrap").style.display = $("sk-col-select").value ? "none" : "flex";
+  });
+  $("sk-backup").addEventListener("change", async (e) => {
+    backupFile = e.target.files && e.target.files[0];
+    if (!backupFile) return;
+    try {
+      const txt = await backupFile.text();
+      const data = JSON.parse(txt);
+      parsedCols = Array.isArray(data.collections) ? data.collections : [];
+      const existingCards = Array.isArray(data.cards) ? data.cards.length : 0;
+      $("sk-backup-info").textContent = "Loaded " + backupFile.name + " (" + parsedCols.length + " collections, " + existingCards + " existing cards).";
+      const sel = $("sk-col-select");
+      sel.innerHTML = parsedCols.map((c) => '<option value="' + c.id + '">Append to: ' + escapeHtml(c.name) + ' (id ' + c.id + ')</option>').join("") + '<option value="">+ Create new collection</option>';
+      $("sk-new-col-wrap").style.display = sel.value ? "none" : "flex";
+    } catch (err) {
+      backupFile = null;
+      $("sk-backup-info").textContent = "Could not parse JSON: " + err.message;
+    }
+  });
+  $("sk-download").addEventListener("click", async () => {
+    $("sk-download").disabled = true;
+    $("sk-status").textContent = "Mapping cards to Skanit / TCGdex IDs...";
+    try {
+      const fd = new FormData();
+      fd.append("collection_id", $("sk-col-select").value || "");
+      fd.append("collection_name", $("sk-col-name").value || "PokéBatch Import");
+      fd.append("exclude_suspects", $("sk-excl-suspect").checked ? "true" : "false");
+      if (backupFile) fd.append("backup_file", backupFile, backupFile.name);
+      const r = await fetch("/api/export/skanit", { method: "POST", body: fd });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || "Export failed");
+      const blob = new Blob([JSON.stringify(d.payload)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const dt = new Date();
+      const stamp = String(dt.getDate()).padStart(2,"0") + String(dt.getMonth()+1).padStart(2,"0") + dt.getFullYear();
+      a.href = url;
+      a.download = (backupFile ? "skanit_merged_" : "skanit_pokebatch_") + stamp + ".json";
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      const s = d.summary || {};
+      let msg = "Downloaded! Added " + s.added_cards + " card(s) (" + s.total_cards_in_export + " total in file).";
+      if (s.skipped_fakes) msg += " Skipped " + s.skipped_fakes + " fake/suspect.";
+      if (s.unmapped_cards && s.unmapped_cards.length) msg += " Unmapped: " + s.unmapped_cards.join(", ");
+      $("sk-status").textContent = msg;
+    } catch (err) {
+      $("sk-status").textContent = "Error: " + err.message;
+    } finally {
+      $("sk-download").disabled = false;
+    }
+  });
+}
+const skBtn = $("btn-skanit-export");
+if (skBtn) skBtn.addEventListener("click", openSkanitExportModal);

@@ -8,13 +8,14 @@ from typing import Any
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 
 from app.db import BASE_DIR, DATA_DIR, get_conn, get_stats, init_db, row_to_card, utc_now
+from app.skanit import build_skanit_export
 from app.tcg_api import lookup_and_verify_card, search_cards_manual
 from app.vision import analyze_batch_image, deep_inspect_card
 
@@ -472,3 +473,33 @@ async def export_csv():
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=pokebatch-catalog.csv"},
     )
+
+
+@app.post("/api/export/skanit")
+async def export_skanit(
+    collection_name: str = Form(default="PokéBatch Import"),
+    collection_id: str = Form(default=""),
+    exclude_suspects: bool = Form(default=True),
+    backup_file: UploadFile | None = File(default=None),
+):
+    existing_backup = None
+    if backup_file is not None:
+        raw = await backup_file.read()
+        if raw:
+            try:
+                existing_backup = json.loads(raw.decode("utf-8"))
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=f"Invalid Skanit backup JSON: {e}")
+
+    target_col_id = int(collection_id) if collection_id.strip().isdigit() else None
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM cards ORDER BY id ASC").fetchall()
+    cards = [row_to_card(r) for r in rows]
+    res = await build_skanit_export(
+        cards,
+        existing_backup=existing_backup,
+        target_collection_id=target_col_id,
+        collection_name=collection_name,
+        exclude_suspects=exclude_suspects,
+    )
+    return res
