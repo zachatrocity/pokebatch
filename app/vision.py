@@ -12,6 +12,16 @@ import httpx
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
+_VISION_SEMAPHORE: asyncio.Semaphore | None = None
+
+
+def _get_vision_semaphore() -> asyncio.Semaphore:
+    global _VISION_SEMAPHORE
+    if _VISION_SEMAPHORE is None:
+        limit = max(1, int(os.environ.get("VISION_CONCURRENCY", "3")))
+        _VISION_SEMAPHORE = asyncio.Semaphore(limit)
+    return _VISION_SEMAPHORE
+
 BATCH_PROMPT = """You are an expert Pokémon TCG grader, authenticator, and cataloger.
 You are inspecting a live overhead camera photo showing a batch of Pokémon cards (typically 4 to 6 cards laid out on a surface, though there may be 1 to 8, or 0 if the surface is empty).
 
@@ -148,9 +158,11 @@ async def _call_codex_cli(
     prompt: str,
     images: list[tuple[str, bytes]],
     schema: dict[str, Any],
+    reasoning_effort: str = "low",
 ) -> dict[str, Any]:
     codex_bin = _find_bin("codex")
     model = os.environ.get("CODEX_MODEL", "").strip()
+    effort = (reasoning_effort or os.environ.get("CODEX_REASONING_EFFORT", "low")).strip()
 
     with tempfile.TemporaryDirectory(prefix="pokebatch_codex_") as tmp:
         tmp_path = Path(tmp)
@@ -162,6 +174,9 @@ async def _call_codex_cli(
             codex_bin, "exec",
             "--ephemeral",
             "--skip-git-repo-check",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--no-subagents",
             "--sandbox", "read-only",
             "--output-schema", str(schema_file),
             "--output-last-message", str(out_file),
@@ -170,6 +185,8 @@ async def _call_codex_cli(
         ]
         if model:
             cmd.extend(["-m", model])
+        if effort:
+            cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
 
         image_notes: list[str] = []
         for idx, (label, img_bytes) in enumerate(images):
@@ -325,25 +342,27 @@ async def _dispatch_vision(
     prompt: str,
     images: list[tuple[str, bytes]],
     schema: dict[str, Any],
+    reasoning_effort: str = "low",
 ) -> dict[str, Any]:
     provider = os.environ.get("VISION_PROVIDER", "codex-cli").strip().lower()
 
-    if provider in ("codex", "codex-cli"):
-        return await _call_codex_cli(prompt, images, schema)
-    if provider in ("gemini-cli", "gemini_cli"):
-        return await _call_gemini_cli(prompt, images, schema)
-    if provider == "openai":
-        key = os.environ.get("OPENAI_API_KEY", "").strip()
-        model = os.environ.get("OPENAI_VISION_MODEL", "gpt-4o").strip()
-        return await _call_openai_compat(client, "https://api.openai.com/v1", key, model, prompt, images)
-    if provider == "openrouter":
-        key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-        model = os.environ.get("OPENROUTER_VISION_MODEL", "google/gemini-2.5-flash").strip()
-        return await _call_openai_compat(client, "https://openrouter.ai/api/v1", key, model, prompt, images)
-    if provider == "gemini":
-        key = os.environ.get("GEMINI_API_KEY", "").strip()
-        model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
-        return await _call_gemini_api(client, key, model, prompt, images)
+    async with _get_vision_semaphore():
+        if provider in ("codex", "codex-cli"):
+            return await _call_codex_cli(prompt, images, schema, reasoning_effort=reasoning_effort)
+        if provider in ("gemini-cli", "gemini_cli"):
+            return await _call_gemini_cli(prompt, images, schema)
+        if provider == "openai":
+            key = os.environ.get("OPENAI_API_KEY", "").strip()
+            model = os.environ.get("OPENAI_VISION_MODEL", "gpt-4o").strip()
+            return await _call_openai_compat(client, "https://api.openai.com/v1", key, model, prompt, images)
+        if provider == "openrouter":
+            key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+            model = os.environ.get("OPENROUTER_VISION_MODEL", "google/gemini-2.5-flash").strip()
+            return await _call_openai_compat(client, "https://openrouter.ai/api/v1", key, model, prompt, images)
+        if provider == "gemini":
+            key = os.environ.get("GEMINI_API_KEY", "").strip()
+            model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+            return await _call_gemini_api(client, key, model, prompt, images)
 
     raise RuntimeError(f"Unknown VISION_PROVIDER '{provider}'. Use codex-cli, gemini-cli, openrouter, openai, or gemini.")
 
@@ -353,7 +372,8 @@ async def analyze_batch_image(
     image_bytes: bytes,
     mime_type: str = "image/jpeg",
 ) -> dict[str, Any]:
-    return await _dispatch_vision(client, BATCH_PROMPT, [("", image_bytes)], BATCH_JSON_SCHEMA)
+    effort = os.environ.get("CODEX_REASONING_EFFORT", "low").strip()
+    return await _dispatch_vision(client, BATCH_PROMPT, [("", image_bytes)], BATCH_JSON_SCHEMA, reasoning_effort=effort)
 
 
 async def deep_inspect_card(
@@ -372,4 +392,11 @@ async def deep_inspect_card(
     imgs: list[tuple[str, bytes]] = [("FRONT OF CARD", front_bytes)]
     if back_bytes:
         imgs.append(("BACK OF CARD", back_bytes))
-    return await _dispatch_vision(client, DEEP_INSPECT_PROMPT + "\n\n" + ctx_str, imgs, DEEP_INSPECT_JSON_SCHEMA)
+    effort = os.environ.get("CODEX_DEEP_REASONING_EFFORT", "medium").strip()
+    return await _dispatch_vision(
+        client,
+        DEEP_INSPECT_PROMPT + "\n\n" + ctx_str,
+        imgs,
+        DEEP_INSPECT_JSON_SCHEMA,
+        reasoning_effort=effort,
+    )

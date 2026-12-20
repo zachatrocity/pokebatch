@@ -1,174 +1,493 @@
-const state = {
-  stream: null, facingMode: "environment", torchOn: false, gridMode: 6,
-  voiceOn: true, autoScan: false, scanning: false,
-  lastFrameData: null, lastScannedRef: null, stableSince: 0,
-  hasSwappedSinceScan: true, lastBatchId: null,
-  catalogFilter: "all", catalogQuery: "", cardsCache: [], audioCtx: null,
-};
-const $ = (id) => document.getElementById(id);
-function escapeHtml(s) {
-  return String(s || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
+const MAX_IN_FLIGHT = 3;
+
+function loadSavedRotation() {
+  try {
+    const v = Number(localStorage.getItem("pokebatch_rotation") || "0");
+    return [0, 90, 180, 270].includes(v) ? v : 0;
+  } catch (e) {
+    return 0;
+  }
 }
+
+const state = {
+  stream: null,
+  facingMode: "environment",
+  rotation: loadSavedRotation(),
+  torchOn: false,
+  gridMode: 6,
+  voiceOn: true,
+  autoScan: false,
+  capturing: false,
+  inFlight: 0,
+  lastFrameData: null,
+  lastScannedRef: null,
+  stableSince: 0,
+  hasSwappedSinceScan: true,
+  lastBatchId: null,
+  lastBatch: null,
+  catalogFilter: "all",
+  catalogQuery: "",
+  cardsCache: [],
+  audioCtx: null,
+  activeTab: "studio",
+  toastTimer: null,
+  diStreamOwned: false,
+  diCleanup: null,
+  bulkMode: false,
+  selectedCardIds: new Set(),
+  lastSelectedIdx: -1,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, (m) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+  }[m]));
+}
+
+function showToast(msg, kind = "ok") {
+  const el = $("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.className = "toast show " + kind;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => {
+    el.classList.remove("show");
+  }, 2400);
+}
+
 document.querySelectorAll("nav.tabs button").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.remove("active"));
     document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
+    state.activeTab = btn.dataset.tab;
     $("tab-" + btn.dataset.tab).classList.add("active");
     if (btn.dataset.tab === "catalog") loadCatalog();
     if (btn.dataset.tab === "batches") loadBatches();
   });
 });
+
 function unlockAudio() {
-  if (!state.audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) state.audioCtx = new AC(); }
+  if (!state.audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) state.audioCtx = new AC();
+  }
   if (state.audioCtx && state.audioCtx.state === "suspended") state.audioCtx.resume();
 }
+
 function playChime(kind) {
   try {
-    unlockAudio(); if (!state.audioCtx) return;
-    const ctx = state.audioCtx, now = ctx.currentTime;
+    unlockAudio();
+    if (!state.audioCtx) return;
+    const ctx = state.audioCtx;
+    const now = ctx.currentTime;
     const freqs = kind === "warn" ? [440, 330] : kind === "snap" ? [880] : [587.33, 880];
     freqs.forEach((f, i) => {
-      const osc = ctx.createOscillator(), gain = ctx.createGain();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.type = kind === "warn" ? "sawtooth" : "sine";
       osc.frequency.setValueAtTime(f, now + i * 0.11);
       gain.gain.setValueAtTime(0.12, now + i * 0.11);
       gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.18);
-      osc.connect(gain); gain.connect(ctx.destination);
-      osc.start(now + i * 0.11); osc.stop(now + i * 0.11 + 0.2);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.11);
+      osc.stop(now + i * 0.11 + 0.2);
     });
   } catch (e) {}
 }
+
 function speak(text) {
   if (!state.voiceOn || !("speechSynthesis" in window)) return;
-  try { window.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.rate = 1.06; window.speechSynthesis.speak(u); } catch (e) {}
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.06;
+    window.speechSynthesis.speak(u);
+  } catch (e) {}
 }
+
 function updateHeaderStats(stats) {
   if (!stats) return;
   $("hdr-count").textContent = stats.total_cards + " card" + (stats.total_cards === 1 ? "" : "s");
   $("hdr-value").textContent = "$" + Number(stats.total_value || 0).toFixed(2);
   const f = $("hdr-flagged");
-  if (stats.flagged_count > 0) { f.style.display = ""; f.textContent = stats.flagged_count + " flagged"; }
-  else { f.style.display = "none"; }
+  if (stats.flagged_count > 0) {
+    f.style.display = "";
+    f.textContent = stats.flagged_count + " flagged";
+  } else {
+    f.style.display = "none";
+  }
 }
-function setStatus(phase, text) { $("status-badge").className = "status-badge " + phase; $("status-text").textContent = text; }
-async function startCamera() {
+
+function updateQueueUI() {
+  const pill = $("hdr-queue");
+  if (pill) {
+    if (state.inFlight > 0) {
+      pill.style.display = "";
+      pill.textContent = state.inFlight + " scanning";
+    } else {
+      pill.style.display = "none";
+    }
+  }
+  const scanBtn = $("btn-scan-now");
+  if (scanBtn) {
+    scanBtn.disabled = !state.stream || state.capturing || state.inFlight >= MAX_IN_FLIGHT;
+    scanBtn.textContent = state.inFlight > 0
+      ? "Scan Next Batch (" + state.inFlight + " processing)"
+      : "Scan Batch Now";
+  }
+}
+
+function setStatus(phase, text) {
+  $("status-badge").className = "status-badge " + phase;
+  $("status-text").textContent = text;
+}
+
+function applyRotationToVideo(vid, box) {
+  if (!vid || !box) return;
+  const deg = state.rotation % 360;
+  const sideways = deg === 90 || deg === 270;
+  vid.classList.toggle("rotated-sideways", sideways);
+  if (sideways) {
+    const bw = box.clientWidth || 640;
+    const bh = box.clientHeight || 480;
+    vid.style.width = bh + "px";
+    vid.style.height = bw + "px";
+  } else {
+    vid.style.width = "100%";
+    vid.style.height = "100%";
+  }
+  vid.style.transform = "translate(-50%, -50%) rotate(" + deg + "deg)";
+}
+
+function applyCameraRotation() {
+  const vid = $("cam");
+  const box = vid ? vid.parentElement : null;
+  const btn = $("btn-rotate");
+  const deg = state.rotation % 360;
+
+  if (btn) {
+    btn.textContent = "↻ " + deg + "°";
+    btn.classList.toggle("on", deg !== 0);
+  }
+  applyRotationToVideo(vid, box);
+
+  const diVid = $("di-cam");
+  const diBox = $("di-cam-box");
+  const diRotBtn = $("di-rotate");
+  if (diRotBtn) {
+    diRotBtn.textContent = "↻ " + deg + "°";
+    diRotBtn.classList.toggle("on", deg !== 0);
+  }
+  applyRotationToVideo(diVid, diBox);
+}
+
+async function captureRotatedVideoBlob(vid, quality = 0.9) {
+  const cap = $("capture-canvas");
+  const vw = vid.videoWidth || 1920;
+  const vh = vid.videoHeight || 1080;
+  const rot = state.rotation % 360;
+  const swap = rot === 90 || rot === 270;
+  cap.width = swap ? vh : vw;
+  cap.height = swap ? vw : vh;
+  const ctx = cap.getContext("2d");
+  ctx.save();
+  ctx.translate(cap.width / 2, cap.height / 2);
+  ctx.rotate((rot * Math.PI) / 180);
+  ctx.drawImage(vid, -vw / 2, -vh / 2, vw, vh);
+  ctx.restore();
+  return new Promise((res) => cap.toBlob(res, "image/jpeg", quality));
+}
+
+if (typeof ResizeObserver !== "undefined") {
+  const camBox = document.querySelector(".camera-box");
+  if (camBox) {
+    new ResizeObserver(() => applyCameraRotation()).observe(camBox);
+  }
+}
+applyCameraRotation();
+
+$("btn-rotate").addEventListener("click", () => {
+  state.rotation = (state.rotation + 90) % 360;
+  try {
+    localStorage.setItem("pokebatch_rotation", String(state.rotation));
+  } catch (e) {}
+  state.lastFrameData = null;
+  state.stableSince = 0;
+  applyCameraRotation();
+  showToast("Camera rotated " + state.rotation + "°");
+});
+
+async function startCamera({ transient = false } = {}) {
   unlockAudio();
   if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: state.facingMode }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: state.facingMode }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
     state.stream = stream;
-    const vid = $("cam"); vid.srcObject = stream; await vid.play();
-    $("cam-placeholder").classList.add("hidden");
-    $("btn-scan-now").disabled = false; $("btn-auto-toggle").disabled = false;
-    setStatus("ready", "Camera live — ready");
-    const track = stream.getVideoTracks()[0];
-    const caps = track.getCapabilities ? track.getCapabilities() : {};
-    $("btn-torch").style.display = caps.torch ? "" : "none";
-  } catch (err) { alert("Could not start camera: " + err.message); }
+    state.diStreamOwned = transient;
+    if (!transient) {
+      const vid = $("cam");
+      vid.srcObject = stream;
+      await vid.play();
+      applyCameraRotation();
+      $("cam-placeholder").classList.add("hidden");
+      $("btn-auto-toggle").disabled = false;
+      updateQueueUI();
+      setStatus("ready", "Camera live — ready");
+      const track = stream.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      $("btn-torch").style.display = caps.torch ? "" : "none";
+    }
+    return stream;
+  } catch (err) {
+    alert("Could not start camera: " + err.message);
+    return null;
+  }
 }
+
 $("btn-start-cam").addEventListener("click", startCamera);
-$("btn-flip").addEventListener("click", () => { state.facingMode = state.facingMode === "environment" ? "user" : "environment"; if (state.stream) startCamera(); });
+$("btn-flip").addEventListener("click", () => {
+  state.facingMode = state.facingMode === "environment" ? "user" : "environment";
+  if (state.stream) startCamera();
+});
 $("btn-torch").addEventListener("click", async () => {
-  if (!state.stream) return; const track = state.stream.getVideoTracks()[0]; state.torchOn = !state.torchOn;
-  try { await track.applyConstraints({ advanced: [{ torch: state.torchOn }] }); $("btn-torch").classList.toggle("on", state.torchOn); } catch (e) {}
+  if (!state.stream) return;
+  const track = state.stream.getVideoTracks()[0];
+  state.torchOn = !state.torchOn;
+  try {
+    await track.applyConstraints({ advanced: [{ torch: state.torchOn }] });
+    $("btn-torch").classList.toggle("on", state.torchOn);
+  } catch (e) {}
 });
 $("btn-grid").addEventListener("click", () => {
   const ov = $("grid-overlay");
-  if (state.gridMode === 6) { state.gridMode = 4; $("btn-grid").textContent = "Grid: 4"; ov.className = "grid-overlay grid-2x2"; ov.innerHTML = "<div class=\"grid-slot\"></div>".repeat(4); }
-  else if (state.gridMode === 4) { state.gridMode = 0; $("btn-grid").textContent = "Grid: OFF"; ov.className = "grid-overlay hidden"; }
-  else { state.gridMode = 6; $("btn-grid").textContent = "Grid: 6"; ov.className = "grid-overlay grid-2x3"; ov.innerHTML = "<div class=\"grid-slot\"></div>".repeat(6); }
+  if (state.gridMode === 6) {
+    state.gridMode = 4;
+    $("btn-grid").textContent = "Grid: 4";
+    ov.className = "grid-overlay grid-2x2";
+    ov.innerHTML = "<div class=\"grid-slot\"></div>".repeat(4);
+  } else if (state.gridMode === 4) {
+    state.gridMode = 0;
+    $("btn-grid").textContent = "Grid: OFF";
+    ov.className = "grid-overlay hidden";
+  } else {
+    state.gridMode = 6;
+    $("btn-grid").textContent = "Grid: 6";
+    ov.className = "grid-overlay grid-2x3";
+    ov.innerHTML = "<div class=\"grid-slot\"></div>".repeat(6);
+  }
 });
 $("btn-voice").addEventListener("click", () => {
-  unlockAudio(); state.voiceOn = !state.voiceOn;
+  unlockAudio();
+  state.voiceOn = !state.voiceOn;
   $("btn-voice").textContent = state.voiceOn ? "Voice: ON" : "Voice: OFF";
   $("btn-voice").classList.toggle("on", state.voiceOn);
 });
+
 function getMotionPixels() {
-  const vid = $("cam"); if (!vid || vid.readyState < 2) return null;
-  const mc = $("motion-canvas"), ctx = mc.getContext("2d", { willReadFrequently: true });
+  const vid = $("cam");
+  if (!vid || vid.readyState < 2) return null;
+  const mc = $("motion-canvas");
+  const ctx = mc.getContext("2d", { willReadFrequently: true });
   ctx.drawImage(vid, 0, 0, mc.width, mc.height);
   return ctx.getImageData(0, 0, mc.width, mc.height).data;
 }
+
 function frameDiff(a, b) {
   if (!a || !b || a.length !== b.length) return 999;
-  let diff = 0, count = 0;
-  for (let i = 0; i < a.length; i += 16) { diff += Math.abs(a[i] - b[i]) + Math.abs(a[i+1] - b[i+1]) + Math.abs(a[i+2] - b[i+2]); count += 3; }
+  let diff = 0;
+  let count = 0;
+  for (let i = 0; i < a.length; i += 16) {
+    diff += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+    count += 3;
+  }
   return diff / count;
 }
+
 setInterval(() => {
-  if (!state.autoScan || !state.stream || state.scanning) return;
-  const cur = getMotionPixels(); if (!cur) return;
+  if (!state.autoScan || !state.stream || state.capturing) return;
+  if ($("modal-backdrop").classList.contains("open")) return;
+  if (state.inFlight >= MAX_IN_FLIGHT) {
+    setStatus("scanning", "Processing " + state.inFlight + " batches — pause briefly...");
+    return;
+  }
+  const cur = getMotionPixels();
+  if (!cur) return;
   const deltaPrev = state.lastFrameData ? frameDiff(cur, state.lastFrameData) : 0;
   state.lastFrameData = new Uint8ClampedArray(cur);
   const now = Date.now();
+  const suffix = state.inFlight > 0 ? " (" + state.inFlight + " processing)" : "";
+
   if (!state.hasSwappedSinceScan && state.lastScannedRef) {
     const diffFromLast = frameDiff(cur, state.lastScannedRef);
-    if (diffFromLast > 16 || deltaPrev > 12) { state.hasSwappedSinceScan = true; state.stableSince = 0; setStatus("moving", "Swap detected — lay cards & hold still..."); }
-    else { setStatus("done", "Done — swap cards for next batch"); }
+    if (diffFromLast > 16 || deltaPrev > 12) {
+      state.hasSwappedSinceScan = true;
+      state.stableSince = 0;
+      setStatus("moving", "Swap detected — lay cards & hold still..." + suffix);
+    } else {
+      setStatus(state.inFlight > 0 ? "scanning" : "done", "Swap cards for next batch" + suffix);
+    }
     return;
   }
-  if (deltaPrev > 5.5) { state.stableSince = 0; setStatus("moving", "Moving — waiting for hands to clear..."); }
-  else {
+
+  if (deltaPrev > 5.5) {
+    state.stableSince = 0;
+    setStatus("moving", "Moving — waiting for hands to clear..." + suffix);
+  } else {
     if (!state.stableSince) state.stableSince = now;
-    const held = now - state.stableSince, need = 1200;
-    if (held >= need) { state.stableSince = 0; captureAndScan(cur); }
-    else { setStatus("settling", "Steady — scanning in " + ((need - held) / 1000).toFixed(1) + "s..."); }
+    const held = now - state.stableSince;
+    const need = 1200;
+    if (held >= need) {
+      state.stableSince = 0;
+      captureAndScan(cur);
+    } else {
+      setStatus("settling", "Steady — snapping in " + ((need - held) / 1000).toFixed(1) + "s..." + suffix);
+    }
   }
 }, 180);
+
 $("btn-auto-toggle").addEventListener("click", () => {
-  unlockAudio(); state.autoScan = !state.autoScan;
+  unlockAudio();
+  state.autoScan = !state.autoScan;
   const btn = $("btn-auto-toggle");
   btn.textContent = state.autoScan ? "Auto-Scan: ON" : "Auto-Scan: OFF";
   btn.classList.toggle("success", state.autoScan);
-  if (state.autoScan) { state.hasSwappedSinceScan = true; state.stableSince = 0; setStatus("ready", "Auto-Scan ON — lay 4–6 cards"); speak("Auto scan enabled. Lay down 4 to 6 cards."); }
-  else { setStatus("ready", "Manual mode — tap Scan Batch Now"); }
+  if (state.autoScan) {
+    state.hasSwappedSinceScan = true;
+    state.stableSince = 0;
+    setStatus("ready", "Auto-Scan ON — lay 4–6 cards");
+    speak("Auto scan enabled. Lay down 4 to 6 cards.");
+  } else {
+    setStatus("ready", "Manual mode — tap Scan Batch Now");
+  }
 });
+
 async function captureAndScan(refPixels) {
-  if (state.scanning || !state.stream) return;
-  const vid = $("cam"), cap = $("capture-canvas");
-  cap.width = vid.videoWidth || 1920; cap.height = vid.videoHeight || 1080;
-  cap.getContext("2d").drawImage(vid, 0, 0, cap.width, cap.height);
-  const fl = $("shutter-flash"); fl.classList.add("flash"); setTimeout(() => fl.classList.remove("flash"), 60);
-  playChime("snap");
-  const snapRef = refPixels ? new Uint8ClampedArray(refPixels) : getMotionPixels();
-  const blob = await new Promise((res) => cap.toBlob(res, "image/jpeg", 0.9));
-  await uploadBatchBlob(blob, snapRef);
+  if (state.capturing || !state.stream || state.inFlight >= MAX_IN_FLIGHT) return;
+  state.capturing = true;
+  updateQueueUI();
+  try {
+    const vid = $("cam");
+    const fl = $("shutter-flash");
+    fl.classList.add("flash");
+    setTimeout(() => fl.classList.remove("flash"), 60);
+    playChime("snap");
+
+    const snapRef = refPixels ? new Uint8ClampedArray(refPixels) : getMotionPixels();
+    // Unlock swap detection immediately so the user can swap cards while this batch processes in parallel!
+    if (snapRef) {
+      state.lastScannedRef = snapRef;
+      state.hasSwappedSinceScan = false;
+    }
+
+    const blob = await captureRotatedVideoBlob(vid, 0.9);
+    if (!blob) return;
+
+    // Fire-and-forget into the parallel background pipeline
+    uploadBatchBlob(blob);
+  } finally {
+    state.capturing = false;
+    updateQueueUI();
+  }
 }
-$("btn-scan-now").addEventListener("click", () => { unlockAudio(); captureAndScan(null); });
-async function handleFileInput(ev) { const f = ev.target.files && ev.target.files[0]; ev.target.value = ""; if (!f) return; unlockAudio(); await uploadBatchBlob(f, null); }
+
+$("btn-scan-now").addEventListener("click", () => {
+  unlockAudio();
+  captureAndScan(null);
+});
+
+async function handleFileInput(ev) {
+  const f = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!f) return;
+  unlockAudio();
+  uploadBatchBlob(f);
+}
 $("file-upload").addEventListener("change", handleFileInput);
 $("file-upload-2").addEventListener("change", handleFileInput);
-async function uploadBatchBlob(blob, snapRef) {
-  state.scanning = true; $("btn-scan-now").disabled = true;
-  setStatus("scanning", "Identifying cards, pricing & checking fakes...");
+
+async function uploadBatchBlob(blob) {
+  state.inFlight += 1;
+  updateQueueUI();
+  setStatus(
+    "scanning",
+    state.autoScan
+      ? "Captured! Swap next batch (" + state.inFlight + " processing...)"
+      : "Identifying cards & pricing (" + state.inFlight + " processing...)"
+  );
+
   try {
-    const fd = new FormData(); fd.append("image", blob, "batch.jpg");
+    const fd = new FormData();
+    fd.append("image", blob, "batch.jpg");
     const resp = await fetch("/api/scan-batch", { method: "POST", body: fd });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || "Scan failed");
+
     if (data.stats) updateHeaderStats(data.stats);
-    const banner = $("spoken-banner"); banner.style.display = "flex"; $("spoken-text").textContent = data.spoken_summary || "Scan complete.";
+    const banner = $("spoken-banner");
+    banner.style.display = "flex";
+    $("spoken-text").textContent = data.spoken_summary || "Scan complete.";
+
     if (data.card_count > 0) {
-      state.lastBatchId = data.batch_id; state.lastScannedRef = snapRef; state.hasSwappedSinceScan = false;
+      state.lastBatchId = data.batch_id;
+      state.lastBatch = data;
       $("btn-undo-last").style.display = "";
       banner.className = "spoken-banner " + (data.flagged_count > 0 ? "warn" : "ok");
-      playChime(data.flagged_count > 0 ? "warn" : "ok"); speak(data.spoken_summary);
-      setStatus("done", "Done! " + data.card_count + " logged — swap next batch");
+      playChime(data.flagged_count > 0 ? "warn" : "ok");
+      speak(data.spoken_summary);
       renderLastBatch(data);
+      if (state.activeTab === "catalog") loadCatalog();
+      if (state.activeTab === "batches") loadBatches();
     } else {
-      state.hasSwappedSinceScan = true; $("btn-undo-last").style.display = "none";
-      banner.className = "spoken-banner warn"; playChime("warn"); speak(data.spoken_summary || "No cards detected.");
-      setStatus("ready", "No cards detected — adjust & retry");
+      if (state.inFlight <= 1) state.hasSwappedSinceScan = true;
+      $("btn-undo-last").style.display = "none";
+      banner.className = "spoken-banner warn";
+      playChime("warn");
+      speak(data.spoken_summary || "No cards detected.");
     }
-  } catch (err) { setStatus("ready", "Scan error — retry"); alert("Scan failed: " + err.message); }
-  finally { state.scanning = false; if (state.stream) $("btn-scan-now").disabled = false; }
+  } catch (err) {
+    showToast("Scan failed: " + err.message, "err");
+  } finally {
+    state.inFlight = Math.max(0, state.inFlight - 1);
+    updateQueueUI();
+    if (state.inFlight === 0) {
+      if (state.lastBatch && state.lastBatch.card_count > 0) {
+        setStatus("done", "Done! " + state.lastBatch.card_count + " logged — swap next batch");
+      } else {
+        setStatus("ready", state.stream ? "Camera live — ready" : "Camera idle");
+      }
+    } else {
+      setStatus("scanning", "Processing " + state.inFlight + " remaining batch" + (state.inFlight === 1 ? "" : "es") + "...");
+    }
+  }
 }
+
 $("btn-undo-last").addEventListener("click", async () => {
   if (!state.lastBatchId || !confirm("Undo the last scanned batch and delete its cards?")) return;
   const r = await fetch("/api/batches/" + state.lastBatchId, { method: "DELETE" });
-  if (r.ok) { const d = await r.json(); updateHeaderStats(d.stats); state.lastBatchId = null; state.hasSwappedSinceScan = true; $("last-batch-section").style.display = "none"; $("spoken-banner").style.display = "none"; setStatus("ready", "Last batch undone — ready"); }
+  if (r.ok) {
+    const d = await r.json();
+    updateHeaderStats(d.stats);
+    state.lastBatchId = null;
+    state.lastBatch = null;
+    state.hasSwappedSinceScan = true;
+    $("last-batch-section").style.display = "none";
+    $("spoken-banner").style.display = "none";
+    setStatus("ready", "Last batch undone — ready");
+    showToast("Last batch undone");
+  }
 });
+
 function effectiveAuth(c) {
   if (c.user_auth_status === "verified_real") return { code: "authentic", label: "Verified Real" };
   if (c.user_auth_status === "confirmed_fake") return { code: "suspect_fake", label: "Confirmed Fake" };
@@ -176,17 +495,23 @@ function effectiveAuth(c) {
   if (c.fake_risk === "check_closely") return { code: "check_closely", label: "Check Closely" };
   return { code: "authentic", label: "Authentic" };
 }
-function cardTileHTML(c) {
+
+function cardTileHTML(c, opts = {}) {
   const auth = effectiveAuth(c);
-  const cls = auth.code === "suspect_fake" ? "suspect" : auth.code === "check_closely" ? "check" : "";
+  const clsParts = [];
+  if (auth.code === "suspect_fake") clsParts.push("suspect");
+  else if (auth.code === "check_closely") clsParts.push("check");
+  if (opts.selected) clsParts.push("selected");
   const img = c.crop_path || c.official_image_url || "";
   const title = c.official_name || c.name;
   const setLabel = c.official_set_name || c.set_name || "Unknown Set";
   const numLabel = c.official_number || c.card_number || "?";
   const priceText = c.market_price != null ? "$" + Number(c.market_price).toFixed(2) : "No price";
-  return '<div class="card-tile ' + cls + '" data-card-id="' + c.id + '">' +
+  const checkHtml = opts.selectable ? '<span class="select-check">' + (opts.selected ? "✓" : "") + '</span>' : "";
+  return '<div class="card-tile ' + clsParts.join(" ") + '" data-card-id="' + c.id + '">' +
     '<div class="card-thumb-wrap">' + (img ? '<img src="' + img + '" loading="lazy" />' : "") +
     '<span class="badge-overlay ' + auth.code + '">' + auth.label + '</span>' +
+    checkHtml +
     '<span class="price-overlay">' + priceText + '</span></div>' +
     '<div class="card-meta"><div class="card-title">' + escapeHtml(title) + '</div>' +
     '<div class="card-sub">' + escapeHtml(setLabel) + ' #' + escapeHtml(numLabel) + '</div>' +
@@ -195,57 +520,253 @@ function cardTileHTML(c) {
     (c.quantity > 1 ? '<span class="tag">x' + c.quantity + '</span>' : "") +
     (c.worth_grading ? '<span class="tag grade">Grade?</span>' : "") + '</div></div></div>';
 }
+
 function renderLastBatch(data) {
+  if (!data || !data.cards || !data.cards.length) {
+    $("last-batch-section").style.display = "none";
+    return;
+  }
+  state.lastBatch = data;
+  const totalVal = data.cards.reduce((sum, c) => sum + (Number(c.market_price || 0) * Math.max(1, Number(c.quantity || 1))), 0);
+  data.total_value = Math.round(totalVal * 100) / 100;
+  data.card_count = data.cards.length;
+
   $("last-batch-section").style.display = "";
   $("last-batch-title").textContent = "Batch #" + data.batch_id + " (" + data.card_count + " cards)";
   $("last-batch-total").textContent = "$" + Number(data.total_value || 0).toFixed(2);
   const grid = $("last-batch-grid");
-  grid.innerHTML = data.cards.map(cardTileHTML).join("");
+  grid.innerHTML = data.cards.map((c) => cardTileHTML(c)).join("");
   grid.querySelectorAll(".card-tile").forEach((el) => {
     const card = data.cards.find((c) => c.id === Number(el.dataset.cardId));
     el.addEventListener("click", () => openInspector(card));
   });
 }
-async function loadCatalog() {
-  const params = new URLSearchParams({ q: state.catalogQuery, filter: state.catalogFilter });
-  const r = await fetch("/api/cards?" + params.toString()); const d = await r.json();
-  state.cardsCache = d.cards || []; updateHeaderStats(d.stats);
+
+function syncCardAcrossViews(updatedCard, deletedId = null) {
+  if (deletedId != null) {
+    state.selectedCardIds.delete(deletedId);
+  }
+  if (state.lastBatch && Array.isArray(state.lastBatch.cards)) {
+    if (deletedId != null) {
+      state.lastBatch.cards = state.lastBatch.cards.filter((x) => x.id !== deletedId);
+    } else if (updatedCard) {
+      const idx = state.lastBatch.cards.findIndex((x) => x.id === updatedCard.id);
+      if (idx >= 0) state.lastBatch.cards[idx] = updatedCard;
+    }
+    renderLastBatch(state.lastBatch);
+  }
+  loadCatalog();
+}
+
+function updateBulkUI() {
+  const bar = $("bulk-bar");
+  const modeBtn = $("btn-bulk-mode");
+  const delBtn = $("btn-bulk-delete");
+  const allBtn = $("btn-bulk-all");
+  const countEl = $("bulk-count");
+  const n = state.selectedCardIds.size;
+
+  if (bar) bar.classList.toggle("open", state.bulkMode);
+  if (modeBtn) {
+    modeBtn.textContent = state.bulkMode ? "Cancel Select" : "Select";
+    modeBtn.classList.toggle("success", state.bulkMode);
+  }
+  if (countEl) countEl.textContent = n + " selected";
+  if (delBtn) {
+    delBtn.disabled = n === 0;
+    delBtn.textContent = n > 0 ? "Delete Selected (" + n + ")" : "Delete Selected";
+  }
+  if (allBtn) {
+    const visibleIds = state.cardsCache.map((c) => c.id);
+    const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => state.selectedCardIds.has(id));
+    allBtn.textContent = allVisibleSelected ? "Deselect Visible" : "Select All";
+  }
+}
+
+function renderCatalogGrid() {
   const grid = $("catalog-grid");
-  if (!state.cardsCache.length) { grid.innerHTML = '<div style="color:var(--muted);padding:24px;text-align:center;grid-column:1/-1;">No cards match this filter yet.</div>'; return; }
-  grid.innerHTML = state.cardsCache.map(cardTileHTML).join("");
-  grid.querySelectorAll(".card-tile").forEach((el) => {
-    const card = state.cardsCache.find((c) => c.id === Number(el.dataset.cardId));
-    el.addEventListener("click", () => openInspector(card));
+  updateBulkUI();
+  if (!state.cardsCache.length) {
+    grid.innerHTML = '<div style="color:var(--muted);padding:24px;text-align:center;grid-column:1/-1;">No cards match this filter yet.</div>';
+    return;
+  }
+  grid.innerHTML = state.cardsCache
+    .map((c) => cardTileHTML(c, { selectable: state.bulkMode, selected: state.selectedCardIds.has(c.id) }))
+    .join("");
+  grid.querySelectorAll(".card-tile").forEach((el, idx) => {
+    const id = Number(el.dataset.cardId);
+    const card = state.cardsCache[idx];
+    el.addEventListener("click", (ev) => {
+      if (state.bulkMode) {
+        if (ev.shiftKey && state.lastSelectedIdx >= 0 && state.lastSelectedIdx < state.cardsCache.length) {
+          const [lo, hi] = idx >= state.lastSelectedIdx ? [state.lastSelectedIdx, idx] : [idx, state.lastSelectedIdx];
+          const shouldSelect = !state.selectedCardIds.has(id);
+          for (let i = lo; i <= hi; i++) {
+            const cid = state.cardsCache[i].id;
+            if (shouldSelect) state.selectedCardIds.add(cid);
+            else state.selectedCardIds.delete(cid);
+          }
+        } else {
+          if (state.selectedCardIds.has(id)) state.selectedCardIds.delete(id);
+          else state.selectedCardIds.add(id);
+        }
+        state.lastSelectedIdx = idx;
+        renderCatalogGrid();
+        return;
+      }
+      openInspector(card);
+    });
   });
 }
-$("catalog-search").addEventListener("input", (e) => { state.catalogQuery = e.target.value; loadCatalog(); });
+
+function setBulkMode(on) {
+  state.bulkMode = on;
+  if (!on) {
+    state.selectedCardIds.clear();
+    state.lastSelectedIdx = -1;
+  }
+  renderCatalogGrid();
+}
+
+$("btn-bulk-mode").addEventListener("click", () => setBulkMode(!state.bulkMode));
+$("btn-bulk-done").addEventListener("click", () => setBulkMode(false));
+$("btn-bulk-clear").addEventListener("click", () => {
+  state.selectedCardIds.clear();
+  state.lastSelectedIdx = -1;
+  renderCatalogGrid();
+});
+$("btn-bulk-all").addEventListener("click", () => {
+  const visibleIds = state.cardsCache.map((c) => c.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => state.selectedCardIds.has(id));
+  if (allVisibleSelected) {
+    visibleIds.forEach((id) => state.selectedCardIds.delete(id));
+  } else {
+    visibleIds.forEach((id) => state.selectedCardIds.add(id));
+  }
+  renderCatalogGrid();
+});
+$("btn-bulk-delete").addEventListener("click", async () => {
+  const ids = Array.from(state.selectedCardIds);
+  if (!ids.length) return;
+  if (!confirm("Delete " + ids.length + " selected card" + (ids.length === 1 ? "" : "s") + " from catalog?")) return;
+  const delBtn = $("btn-bulk-delete");
+  delBtn.disabled = true;
+  delBtn.textContent = "Deleting...";
+  try {
+    const r = await fetch("/api/cards/bulk-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "Bulk delete failed");
+    updateHeaderStats(d.stats);
+    const idSet = new Set(ids);
+    if (state.lastBatch && Array.isArray(state.lastBatch.cards)) {
+      state.lastBatch.cards = state.lastBatch.cards.filter((x) => !idSet.has(x.id));
+      renderLastBatch(state.lastBatch);
+    }
+    state.selectedCardIds.clear();
+    state.lastSelectedIdx = -1;
+    state.bulkMode = false;
+    await loadCatalog();
+    showToast("Deleted " + (d.deleted || ids.length) + " card" + ((d.deleted || ids.length) === 1 ? "" : "s"));
+  } catch (err) {
+    showToast("Error: " + err.message, "err");
+    updateBulkUI();
+  }
+});
+
+async function loadCatalog() {
+  const params = new URLSearchParams({ q: state.catalogQuery, filter: state.catalogFilter });
+  const r = await fetch("/api/cards?" + params.toString());
+  const d = await r.json();
+  state.cardsCache = d.cards || [];
+  updateHeaderStats(d.stats);
+  renderCatalogGrid();
+}
+
+$("catalog-search").addEventListener("input", (e) => {
+  state.catalogQuery = e.target.value;
+  loadCatalog();
+});
+
 document.querySelectorAll(".filter-pills .pill").forEach((p) => {
   p.addEventListener("click", () => {
     document.querySelectorAll(".filter-pills .pill").forEach((x) => x.classList.remove("active"));
-    p.classList.add("active"); state.catalogFilter = p.dataset.filter; loadCatalog();
+    p.classList.add("active");
+    state.catalogFilter = p.dataset.filter;
+    loadCatalog();
   });
 });
+
 async function loadBatches() {
-  const r = await fetch("/api/batches"); const d = await r.json();
-  const list = $("batches-list"), batches = d.batches || [];
-  if (!batches.length) { list.innerHTML = '<div style="color:var(--muted);padding:24px;text-align:center;">No batches scanned yet.</div>'; return; }
-  list.innerHTML = batches.map((b) => '<div class="batch-item"><a href="' + b.image_path + '" target="_blank"><img src="' + b.image_path + '" /></a>' +
+  const r = await fetch("/api/batches");
+  const d = await r.json();
+  const list = $("batches-list");
+  const batches = d.batches || [];
+  if (!batches.length) {
+    list.innerHTML = '<div style="color:var(--muted);padding:24px;text-align:center;">No batches scanned yet.</div>';
+    return;
+  }
+  list.innerHTML = batches.map((b) =>
+    '<div class="batch-item"><a href="' + b.image_path + '" target="_blank"><img src="' + b.image_path + '" /></a>' +
     '<div style="flex:1;min-width:0;"><div style="font-weight:700;font-size:14px;">Batch #' + b.id + ' · ' + b.card_count + ' cards · <span style="color:var(--green)">$' + Number(b.total_value || 0).toFixed(2) + '</span></div>' +
     '<div style="font-size:12px;color:var(--muted);margin-top:3px;">' + escapeHtml(b.summary_text || "") + '</div>' +
     '<div style="font-size:11px;color:var(--muted);margin-top:3px;">' + new Date(b.created_at).toLocaleString() + '</div></div>' +
-    '<button class="btn danger sm" data-del-batch="' + b.id + '">Undo</button></div>').join("");
+    '<button class="btn danger sm" data-del-batch="' + b.id + '">Undo</button></div>'
+  ).join("");
   list.querySelectorAll("[data-del-batch]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!confirm("Delete this entire batch and its cards?")) return;
       const resp = await fetch("/api/batches/" + btn.dataset.delBatch, { method: "DELETE" });
-      if (resp.ok) { const res = await resp.json(); updateHeaderStats(res.stats); loadBatches(); }
+      if (resp.ok) {
+        const res = await resp.json();
+        updateHeaderStats(res.stats);
+        loadBatches();
+        showToast("Batch deleted");
+      }
     });
   });
 }
-function closeModal() { $("modal-backdrop").classList.remove("open"); }
-$("modal-backdrop").addEventListener("click", (e) => { if (e.target === $("modal-backdrop")) closeModal(); });
-function openInspector(c) {
+
+function cleanupDiModal({ stopOwnedStream = false } = {}) {
+  if (state.diCleanup) {
+    state.diCleanup();
+    state.diCleanup = null;
+  }
+  if (stopOwnedStream && state.diStreamOwned && state.stream) {
+    state.stream.getTracks().forEach((t) => t.stop());
+    state.stream = null;
+    state.diStreamOwned = false;
+  }
+}
+
+function closeModal() {
+  cleanupDiModal({ stopOwnedStream: true });
+  $("modal-backdrop").classList.remove("open");
+}
+$("modal-backdrop").addEventListener("click", (e) => {
+  if (e.target === $("modal-backdrop")) closeModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("modal-backdrop").classList.contains("open")) closeModal();
+});
+
+const VARIANT_OPTIONS = [
+  ["normal", "Normal"],
+  ["holofoil", "Holofoil"],
+  ["reverseHolofoil", "Reverse Holo"],
+  ["1stEditionHolofoil", "1st Ed. Holo"],
+  ["1stEditionNormal", "1st Ed. Normal"],
+  ["unlimitedHolofoil", "Unlimited Holo"],
+  ["fullArt", "Full Art"],
+  ["unknown", "Unknown"],
+];
+
+function openInspector(c, preserveScrollTop = 0) {
   if (!c) return;
+  cleanupDiModal({ stopOwnedStream: false });
   const auth = effectiveAuth(c);
   const boxCls = auth.code === "suspect_fake" ? "danger" : auth.code === "check_closely" ? "warn" : "ok";
   const title = c.official_name || c.name;
@@ -255,53 +776,349 @@ function openInspector(c) {
   const reasonsHtml = (c.fake_reasons && c.fake_reasons.length)
     ? '<ul class="reason-list">' + c.fake_reasons.map((r) => "<li>" + escapeHtml(r) + "</li>").join("") + "</ul>"
     : '<div style="font-size:13px;">No visual or database counterfeit tells detected in batch scan.</div>';
-  const deepHtml = deep ? '<div style="margin-top:6px;padding-top:8px;border-top:1px solid var(--border);font-size:13px;"><div><b>Deep Verdict:</b> ' + escapeHtml(deep.verdict) + ' · <b>Est. Grade:</b> ' + escapeHtml(deep.estimated_psa_grade || "—") + ' · <b>Centering:</b> ' + escapeHtml(deep.centering_front || "—") + '</div><div style="margin-top:4px;">' + escapeHtml(deep.summary || "") + '</div>' + (deep.red_flags && deep.red_flags.length ? '<div style="color:#fca5a5;margin-top:4px;"><b>Red flags:</b> ' + escapeHtml(deep.red_flags.join("; ")) + '</div>' : "") + (deep.condition_flaws && deep.condition_flaws.length ? '<div style="color:#fcd34d;margin-top:4px;"><b>Condition flaws:</b> ' + escapeHtml(deep.condition_flaws.join("; ")) + '</div>' : "") + '</div>' : "";
-  const candsHtml = (c.candidates && c.candidates.length > 1) ? '<div style="font-size:12px;color:var(--muted);margin-top:4px;">Switch matched print:</div><div class="cand-list">' + c.candidates.map((cand) => '<div class="cand-row ' + (cand.tcg_id === c.tcg_id ? "selected" : "") + '" data-cand-id="' + escapeHtml(cand.tcg_id) + '">' + (cand.image_url ? '<img src="' + cand.image_url + '" />' : "") + '<div class="cand-info"><div style="font-weight:700;">' + escapeHtml(cand.name) + ' · ' + escapeHtml(cand.set_name) + ' #' + escapeHtml(cand.number) + '</div><div style="color:var(--muted);">' + escapeHtml(cand.rarity || "") + ' · ' + escapeHtml(cand.price_variant || "") + '</div></div><div class="cand-price">' + (cand.market_price != null ? "$" + Number(cand.market_price).toFixed(2) : "—") + '</div></div>').join("") + '</div>' : "";
-  const condOpts = ["NM","LP","MP","HP","DMG"].map((x) => '<option value="' + x + '"' + (c.condition_estimate === x ? " selected" : "") + '>' + x + '</option>').join("");
-  $("modal-body").innerHTML =
+  const deepHtml = deep
+    ? '<div style="margin-top:6px;padding-top:8px;border-top:1px solid var(--border);font-size:13px;"><div><b>Deep Verdict:</b> ' + escapeHtml(deep.verdict) + ' · <b>Est. Grade:</b> ' + escapeHtml(deep.estimated_psa_grade || "—") + ' · <b>Centering:</b> ' + escapeHtml(deep.centering_front || "—") + '</div><div style="margin-top:4px;">' + escapeHtml(deep.summary || "") + '</div>' + (deep.red_flags && deep.red_flags.length ? '<div style="color:#fca5a5;margin-top:4px;"><b>Red flags:</b> ' + escapeHtml(deep.red_flags.join("; ")) + '</div>' : "") + (deep.condition_flaws && deep.condition_flaws.length ? '<div style="color:#fcd34d;margin-top:4px;"><b>Condition flaws:</b> ' + escapeHtml(deep.condition_flaws.join("; ")) + '</div>' : "") + '</div>'
+    : "";
+  function candCardHTML(cand, dataAttr, isSelected = false) {
+    const imgUrl = cand.image_large || cand.image_url || "";
+    const priceText = cand.market_price != null ? "$" + Number(cand.market_price).toFixed(2) : "—";
+    const metaLine = [cand.rarity, cand.price_variant].filter(Boolean).join(" · ");
+    return '<div class="cand-card' + (isSelected ? " selected" : "") + '" ' + dataAttr + '>' +
+      '<div class="cand-card-img">' +
+      (imgUrl ? '<img src="' + escapeHtml(imgUrl) + '" loading="lazy" />' : '<span style="font-size:11px;color:var(--muted);">No image</span>') +
+      '<span class="price-overlay">' + priceText + '</span></div>' +
+      '<div class="cand-card-body">' +
+      '<div class="cand-card-title">' + escapeHtml(cand.name) + '</div>' +
+      '<div class="cand-card-sub">' + escapeHtml(cand.set_name || "Unknown Set") + ' #' + escapeHtml(cand.number || "?") + '</div>' +
+      (metaLine ? '<div class="cand-card-sub">' + escapeHtml(metaLine) + '</div>' : "") +
+      '</div></div>';
+  }
+  const candsHtml = (c.candidates && c.candidates.length > 1)
+    ? '<div style="font-size:12px;color:var(--muted);margin-top:4px;">Switch matched print:</div><div class="cand-grid">' + c.candidates.map((cand) => candCardHTML(cand, 'data-cand-id="' + escapeHtml(cand.tcg_id) + '"', cand.tcg_id === c.tcg_id)).join("") + '</div>'
+    : "";
+  const condOpts = ["NM", "LP", "MP", "HP", "DMG"]
+    .map((x) => '<option value="' + x + '"' + (c.condition_estimate === x ? " selected" : "") + '>' + x + '</option>')
+    .join("");
+  const currentVariant = c.variant || c.price_variant || "normal";
+  const varValues = VARIANT_OPTIONS.map(([v]) => v);
+  const varList = varValues.includes(currentVariant)
+    ? VARIANT_OPTIONS
+    : [[currentVariant, currentVariant], ...VARIANT_OPTIONS];
+  const varOpts = varList
+    .map(([val, lbl]) => '<option value="' + escapeHtml(val) + '"' + (currentVariant === val ? " selected" : "") + '>' + escapeHtml(lbl) + '</option>')
+    .join("");
+
+  const modalEl = $("modal-body");
+  modalEl.innerHTML =
     '<div class="modal-head"><div><div style="font-size:18px;font-weight:800;">' + escapeHtml(title) + '</div><div style="font-size:12px;color:var(--muted);">' + escapeHtml(setLabel) + ' #' + escapeHtml(numLabel) + ' · ' + escapeHtml(c.edition || "") + ' · Confidence ' + Math.round((c.confidence || 0) * 100) + '%</div></div><button class="btn sm" id="m-close">Close</button></div>' +
     '<div class="compare-grid"><div class="compare-pane"><div class="compare-label">Your Scan (' + escapeHtml(c.slot_label || "crop") + ')</div>' + (c.crop_path ? '<img src="' + c.crop_path + '" />' : '<div style="padding:40px;color:var(--muted);font-size:12px;">No crop</div>') + '</div><div class="compare-pane"><div class="compare-label">Official Pokémon TCG Reference</div>' + (c.official_image_url ? '<img src="' + c.official_image_url + '" />' : '<div style="padding:40px;color:var(--muted);font-size:12px;">No official match</div>') + '</div></div>' +
     '<div class="box ' + boxCls + '"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;"><strong>Authenticity: ' + auth.label + '</strong><div style="display:flex;gap:6px;"><button class="btn sm success" id="m-mark-real">Mark Real</button><button class="btn sm danger" id="m-mark-fake">Mark Fake</button></div></div>' + reasonsHtml + '<div style="font-size:12px;color:var(--muted);">Printed HP: <b>' + escapeHtml(c.hp || "—") + '</b> vs Official HP: <b>' + escapeHtml(c.official_hp || "—") + '</b> · Condition: <b>' + escapeHtml(c.condition_estimate) + '</b> ' + (c.condition_notes ? "(" + escapeHtml(c.condition_notes) + ")" : "") + '</div></div>' +
-    '<div class="box"><div style="font-weight:700;font-size:13px;">Deep Forensic Fake &amp; Grading Check (Front + Back)</div><div style="font-size:12px;color:var(--muted);">Snap close-up front &amp; back photos for texture, font, blue-back contrast, and centering analysis.</div><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;"><label class="btn sm" style="cursor:pointer;">Front Photo <input type="file" id="di-front" accept="image/*" capture="environment" style="display:none" /></label><label class="btn sm" style="cursor:pointer;">Back Photo (optional) <input type="file" id="di-back" accept="image/*" capture="environment" style="display:none" /></label><button class="btn sm primary" style="flex:0" id="di-run">Run Deep Inspect</button></div><div id="di-status" style="font-size:12px;color:var(--muted);"></div>' + deepHtml + '</div>' +
-    '<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;"><div><div style="font-size:12px;color:var(--muted);">TCGplayer Market (' + escapeHtml(c.price_variant || "unmatched") + ')</div><div style="font-size:22px;font-weight:800;color:var(--green);">' + (c.market_price != null ? "$" + Number(c.market_price).toFixed(2) : "Unpriced") + '</div><div style="font-size:11px;color:var(--muted);">' + (c.low_price != null ? "Low $" + Number(c.low_price).toFixed(2) : "") + (c.mid_price != null ? " · Mid $" + Number(c.mid_price).toFixed(2) : "") + (c.high_price != null ? " · High $" + Number(c.high_price).toFixed(2) : "") + '</div></div>' + (c.tcgplayer_url ? '<a class="btn sm" href="' + c.tcgplayer_url + '" target="_blank" rel="noopener">Open TCGplayer ↗</a>' : "") + '</div>' + candsHtml + '<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="m-rematch-q" class="text-input" style="flex:1" placeholder="Re-search TCG API (e.g. Charizard 4/102)" /><button class="btn sm" id="m-rematch-btn">Search</button></div><div id="m-rematch-results" class="cand-list"></div></div>' +
-    '<div class="form-grid"><label class="field">Condition<select id="m-cond" class="select-input">' + condOpts + '</select></label><label class="field">Quantity<input type="number" id="m-qty" min="1" class="text-input" value="' + (c.quantity || 1) + '" /></label><label class="field" style="grid-column:1/-1;">Notes<input type="text" id="m-notes" class="text-input" value="' + escapeHtml(c.notes || "") + '" placeholder="Binder location, grading notes..." /></label></div>' +
-    '<div style="display:flex;justify-content:space-between;gap:8px;"><button class="btn danger sm" id="m-delete">Delete Card</button><button class="btn primary" style="flex:0;padding:9px 18px;font-size:13px;" id="m-save">Save Changes</button></div>';
+    '<div class="box"><div style="font-weight:700;font-size:13px;">Deep Forensic Fake &amp; Grading Check (Front + Back)</div><div style="font-size:12px;color:var(--muted);">Hold the card close to your webcam to snap sharp Front &amp; Back close-ups for texture, font, blue-back contrast, and centering analysis.</div>' +
+    '<div id="di-cam-box" class="di-cam-box"><video id="di-cam" autoplay playsinline muted></video><div id="di-flash" class="shutter-flash"></div>' +
+    '<div class="di-cam-hud"><button class="icon-btn' + (state.rotation ? " on" : "") + '" id="di-rotate" title="Rotate camera 90°">↻ ' + state.rotation + '°</button><button class="icon-btn" id="di-flip">Flip</button></div>' +
+    '<div id="di-cam-placeholder" class="di-cam-placeholder"><div style="font-size:12px;color:var(--muted);">Start webcam to snap close-up Front &amp; Back photos</div><button class="btn sm primary" style="flex:0" id="di-start-cam">Start Camera</button></div></div>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;"><button class="btn sm" id="di-snap-front">Snap Front</button><button class="btn sm" id="di-snap-back">Snap Back (optional)</button><button class="btn sm primary" style="flex:0" id="di-run" disabled>Run Deep Inspect</button></div>' +
+    '<div id="di-snaps" class="di-snaps" style="display:none"><div id="di-front-slot" class="di-snap-slot"><div class="di-snap-head"><span>Front</span></div><span style="font-size:11px;color:var(--muted);">Not snapped</span></div><div id="di-back-slot" class="di-snap-slot"><div class="di-snap-head"><span>Back (optional)</span></div><span style="font-size:11px;color:var(--muted);">Not snapped</span></div></div>' +
+    '<div id="di-status" style="font-size:12px;color:var(--muted);"></div>' + deepHtml + '</div>' +
+    '<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;"><div><div style="font-size:12px;color:var(--muted);">TCGplayer Market (' + escapeHtml(c.price_variant || "unmatched") + ')</div><div style="font-size:22px;font-weight:800;color:var(--green);">' + (c.market_price != null ? "$" + Number(c.market_price).toFixed(2) : "Unpriced") + '</div><div style="font-size:11px;color:var(--muted);">' + (c.low_price != null ? "Low $" + Number(c.low_price).toFixed(2) : "") + (c.mid_price != null ? " · Mid $" + Number(c.mid_price).toFixed(2) : "") + (c.high_price != null ? " · High $" + Number(c.high_price).toFixed(2) : "") + '</div></div>' + (c.tcgplayer_url ? '<a class="btn sm" href="' + c.tcgplayer_url + '" target="_blank" rel="noopener">Open TCGplayer ↗</a>' : "") + '</div>' + candsHtml + '<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="m-rematch-q" class="text-input" style="flex:1" placeholder="Re-search TCG API (e.g. Charizard 4/102)" /><button class="btn sm" id="m-rematch-btn">Search</button></div><div id="m-rematch-results" class="cand-grid"></div></div>' +
+    '<div class="form-grid"><label class="field">Condition<select id="m-cond" class="select-input">' + condOpts + '</select></label><label class="field">Variant<select id="m-variant" class="select-input">' + varOpts + '</select></label><label class="field">Quantity<input type="number" id="m-qty" min="1" class="text-input" value="' + (c.quantity || 1) + '" /></label><label class="field" style="grid-column:1/-1;">Notes<input type="text" id="m-notes" class="text-input" value="' + escapeHtml(c.notes || "") + '" placeholder="Binder location, grading notes..." /></label><label style="grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);cursor:pointer;"><input type="checkbox" id="m-grade"' + (c.worth_grading ? " checked" : "") + ' /> Worth Grading</label></div>' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><button class="btn danger sm" id="m-delete">Delete Card</button><button class="btn primary" style="flex:0;padding:9px 18px;font-size:13px;" id="m-save">Save Changes</button></div>';
+
   $("modal-backdrop").classList.add("open");
+  if (preserveScrollTop > 0) modalEl.scrollTop = preserveScrollTop;
+
   $("m-close").addEventListener("click", closeModal);
-  async function patchAndRefresh(payload) {
-    const r = await fetch("/api/cards/" + c.id, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-    const d = await r.json(); updateHeaderStats(d.stats); openInspector(d.card); loadCatalog();
+
+  async function patchAndRefresh(payload, { closeAfter = false, toastMsg = "Saved" } = {}) {
+    const scrollBefore = modalEl.scrollTop;
+    const saveBtn = $("m-save");
+    if (closeAfter && saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving...";
+    }
+    try {
+      const r = await fetch("/api/cards/" + c.id, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || "Save failed");
+      updateHeaderStats(d.stats);
+      syncCardAcrossViews(d.card);
+      if (closeAfter) {
+        closeModal();
+      } else {
+        openInspector(d.card, scrollBefore);
+      }
+      showToast(toastMsg, "ok");
+    } catch (err) {
+      showToast("Error: " + err.message, "err");
+      if (closeAfter && saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save Changes";
+      }
+    }
   }
-  $("m-mark-real").addEventListener("click", () => patchAndRefresh({ user_auth_status: "verified_real" }));
-  $("m-mark-fake").addEventListener("click", () => patchAndRefresh({ user_auth_status: "confirmed_fake" }));
-  $("m-save").addEventListener("click", () => patchAndRefresh({ condition_estimate: $("m-cond").value, quantity: Number($("m-qty").value || 1), notes: $("m-notes").value }));
+
+  $("m-mark-real").addEventListener("click", () =>
+    patchAndRefresh({ user_auth_status: "verified_real" }, { toastMsg: "Marked Verified Real" })
+  );
+  $("m-mark-fake").addEventListener("click", () =>
+    patchAndRefresh({ user_auth_status: "confirmed_fake" }, { toastMsg: "Marked Confirmed Fake" })
+  );
+  $("m-save").addEventListener("click", () =>
+    patchAndRefresh(
+      {
+        condition_estimate: $("m-cond").value,
+        variant: $("m-variant").value,
+        quantity: Math.max(1, Number($("m-qty").value || 1)),
+        notes: $("m-notes").value,
+        worth_grading: $("m-grade").checked,
+      },
+      { closeAfter: true, toastMsg: "Card changes saved" }
+    )
+  );
   $("m-delete").addEventListener("click", async () => {
     if (!confirm("Delete this card from catalog?")) return;
     const r = await fetch("/api/cards/" + c.id, { method: "DELETE" });
-    const d = await r.json(); updateHeaderStats(d.stats); closeModal(); loadCatalog();
-  });
-  document.querySelectorAll("[data-cand-id]").forEach((row) => { row.addEventListener("click", () => patchAndRefresh({ select_candidate_id: row.dataset.candId })); });
-  $("m-rematch-btn").addEventListener("click", async () => {
-    const q = $("m-rematch-q").value.trim(); if (q.length < 2) return;
-    const resBox = $("m-rematch-results"); resBox.innerHTML = '<div style="font-size:12px;color:var(--muted);">Searching...</div>';
-    const r = await fetch("/api/search-tcg?q=" + encodeURIComponent(q)); const d = await r.json(); const items = d.results || [];
-    if (!items.length) { resBox.innerHTML = '<div style="font-size:12px;color:var(--muted);">No matches found.</div>'; return; }
-    resBox.innerHTML = items.map((cand, i) => '<div class="cand-row" data-search-idx="' + i + '">' + (cand.image_url ? '<img src="' + cand.image_url + '" />' : "") + '<div class="cand-info"><div style="font-weight:700;">' + escapeHtml(cand.name) + ' · ' + escapeHtml(cand.set_name) + ' #' + escapeHtml(cand.number) + '</div><div style="color:var(--muted);">' + escapeHtml(cand.rarity || "") + ' · ' + escapeHtml(cand.price_variant || "") + '</div></div><div class="cand-price">' + (cand.market_price != null ? "$" + Number(cand.market_price).toFixed(2) : "—") + '</div></div>').join("");
-    resBox.querySelectorAll("[data-search-idx]").forEach((row) => { row.addEventListener("click", () => patchAndRefresh({ candidate_override: items[Number(row.dataset.searchIdx)] })); });
-  });
-  let frontFile = null, backFile = null;
-  $("di-front").addEventListener("change", (e) => { frontFile = e.target.files[0]; $("di-status").textContent = "Front ready" + (backFile ? " + Back ready" : "") + ". Tap Run Deep Inspect."; });
-  $("di-back").addEventListener("change", (e) => { backFile = e.target.files[0]; $("di-status").textContent = (frontFile ? "Front ready + " : "") + "Back ready."; });
-  $("di-run").addEventListener("click", async () => {
-    if (!frontFile) { alert("Pick or snap a close-up Front photo first."); return; }
-    $("di-status").textContent = "Running forensic authenticity & grading check...";
-    const fd = new FormData(); fd.append("front", frontFile); if (backFile) fd.append("back", backFile);
-    const r = await fetch("/api/cards/" + c.id + "/deep-inspect", { method: "POST", body: fd });
     const d = await r.json();
-    if (!r.ok) { $("di-status").textContent = "Error: " + (d.detail || "failed"); return; }
-    updateHeaderStats(d.stats); openInspector(d.card); loadCatalog();
+    if (!r.ok) {
+      showToast("Delete failed", "err");
+      return;
+    }
+    updateHeaderStats(d.stats);
+    closeModal();
+    syncCardAcrossViews(null, c.id);
+    showToast("Card deleted");
+  });
+
+  document.querySelectorAll("[data-cand-id]").forEach((row) => {
+    row.addEventListener("click", () =>
+      patchAndRefresh({ select_candidate_id: row.dataset.candId }, { toastMsg: "Matched print updated" })
+    );
+  });
+
+  async function runRematchSearch() {
+    const q = $("m-rematch-q").value.trim();
+    if (q.length < 2) return;
+    const resBox = $("m-rematch-results");
+    resBox.innerHTML = '<div style="font-size:12px;color:var(--muted);grid-column:1/-1;">Searching...</div>';
+    try {
+      const r = await fetch("/api/search-tcg?q=" + encodeURIComponent(q));
+      const d = await r.json();
+      const items = d.results || [];
+      if (!items.length) {
+        resBox.innerHTML = '<div style="font-size:12px;color:var(--muted);grid-column:1/-1;">No matches found.</div>';
+        return;
+      }
+      resBox.innerHTML = items.map((cand, i) =>
+        candCardHTML(cand, 'data-search-idx="' + i + '"', cand.tcg_id === c.tcg_id)
+      ).join("");
+      resBox.querySelectorAll("[data-search-idx]").forEach((row) => {
+        row.addEventListener("click", () =>
+          patchAndRefresh(
+            { candidate_override: items[Number(row.dataset.searchIdx)] },
+            { toastMsg: "Matched print updated" }
+          )
+        );
+      });
+    } catch (err) {
+      resBox.innerHTML = '<div style="font-size:12px;color:#fca5a5;">Search failed: ' + escapeHtml(err.message) + '</div>';
+    }
+  }
+
+  $("m-rematch-btn").addEventListener("click", runRematchSearch);
+  $("m-rematch-q").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      runRematchSearch();
+    }
+  });
+
+  let frontBlob = null;
+  let backBlob = null;
+  let frontUrl = null;
+  let backUrl = null;
+  let diRo = null;
+
+  const diVid = $("di-cam");
+  const diBox = $("di-cam-box");
+  const diPh = $("di-cam-placeholder");
+
+  async function attachStreamToDi(stream) {
+    if (!stream || !diVid) return;
+    diVid.srcObject = stream;
+    try {
+      await diVid.play();
+    } catch (e) {}
+    diPh.classList.add("hidden");
+    applyCameraRotation();
+  }
+
+  async function ensureDiCamera() {
+    if (state.stream && state.stream.active) {
+      await attachStreamToDi(state.stream);
+      return true;
+    }
+    const stream = await startCamera({ transient: true });
+    if (!stream) return false;
+    await attachStreamToDi(stream);
+    return true;
+  }
+
+  if (typeof ResizeObserver !== "undefined" && diBox) {
+    diRo = new ResizeObserver(() => applyRotationToVideo(diVid, diBox));
+    diRo.observe(diBox);
+  }
+  if (state.stream && state.stream.active) {
+    attachStreamToDi(state.stream);
+  }
+
+  state.diCleanup = () => {
+    if (diRo) diRo.disconnect();
+    if (diVid) diVid.srcObject = null;
+    if (frontUrl) URL.revokeObjectURL(frontUrl);
+    if (backUrl) URL.revokeObjectURL(backUrl);
+  };
+
+  function renderDiSnaps() {
+    const wraps = $("di-snaps");
+    const runBtn = $("di-run");
+    const frontSlot = $("di-front-slot");
+    const backSlot = $("di-back-slot");
+    const hasAny = Boolean(frontBlob || backBlob);
+    wraps.style.display = hasAny ? "grid" : "none";
+    runBtn.disabled = !frontBlob;
+
+    if (frontBlob && frontUrl) {
+      frontSlot.className = "di-snap-slot filled";
+      frontSlot.innerHTML =
+        '<div class="di-snap-head"><span>Front</span><button type="button" class="di-clear-btn" id="di-clear-front" title="Clear front">×</button></div>' +
+        '<img src="' + frontUrl + '" />';
+      $("di-clear-front").addEventListener("click", () => {
+        if (frontUrl) URL.revokeObjectURL(frontUrl);
+        frontBlob = null;
+        frontUrl = null;
+        $("di-snap-front").textContent = "Snap Front";
+        renderDiSnaps();
+      });
+    } else {
+      frontSlot.className = "di-snap-slot";
+      frontSlot.innerHTML = '<div class="di-snap-head"><span>Front</span></div><span style="font-size:11px;color:var(--muted);">Not snapped</span>';
+    }
+
+    if (backBlob && backUrl) {
+      backSlot.className = "di-snap-slot filled";
+      backSlot.innerHTML =
+        '<div class="di-snap-head"><span>Back</span><button type="button" class="di-clear-btn" id="di-clear-back" title="Clear back">×</button></div>' +
+        '<img src="' + backUrl + '" />';
+      $("di-clear-back").addEventListener("click", () => {
+        if (backUrl) URL.revokeObjectURL(backUrl);
+        backBlob = null;
+        backUrl = null;
+        $("di-snap-back").textContent = "Snap Back (optional)";
+        renderDiSnaps();
+      });
+    } else {
+      backSlot.className = "di-snap-slot";
+      backSlot.innerHTML = '<div class="di-snap-head"><span>Back (optional)</span></div><span style="font-size:11px;color:var(--muted);">Not snapped</span>';
+    }
+
+    if (frontBlob && backBlob) {
+      $("di-status").textContent = "Front + Back ready. Tap Run Deep Inspect.";
+    } else if (frontBlob) {
+      $("di-status").textContent = "Front ready. Optionally flip card & snap Back, or tap Run Deep Inspect.";
+    } else if (backBlob) {
+      $("di-status").textContent = "Back ready. Now snap the Front of the card.";
+    } else {
+      $("di-status").textContent = "";
+    }
+  }
+
+  async function snapDiSide(side) {
+    unlockAudio();
+    if (!state.stream || !state.stream.active || diVid.readyState < 2) {
+      const ok = await ensureDiCamera();
+      if (ok) {
+        $("di-status").textContent = "Camera live — hold the card close and tap Snap " + (side === "front" ? "Front" : "Back") + ".";
+      }
+      return;
+    }
+    const fl = $("di-flash");
+    fl.classList.add("flash");
+    setTimeout(() => fl.classList.remove("flash"), 60);
+    playChime("snap");
+
+    const blob = await captureRotatedVideoBlob(diVid, 0.92);
+    if (!blob) return;
+
+    if (side === "front") {
+      if (frontUrl) URL.revokeObjectURL(frontUrl);
+      frontBlob = blob;
+      frontUrl = URL.createObjectURL(blob);
+      $("di-snap-front").textContent = "Retake Front";
+    } else {
+      if (backUrl) URL.revokeObjectURL(backUrl);
+      backBlob = blob;
+      backUrl = URL.createObjectURL(blob);
+      $("di-snap-back").textContent = "Retake Back";
+    }
+    renderDiSnaps();
+  }
+
+  $("di-start-cam").addEventListener("click", ensureDiCamera);
+  $("di-rotate").addEventListener("click", () => {
+    state.rotation = (state.rotation + 90) % 360;
+    try {
+      localStorage.setItem("pokebatch_rotation", String(state.rotation));
+    } catch (e) {}
+    state.lastFrameData = null;
+    state.stableSince = 0;
+    applyCameraRotation();
+    showToast("Camera rotated " + state.rotation + "°");
+  });
+  $("di-flip").addEventListener("click", async () => {
+    state.facingMode = state.facingMode === "environment" ? "user" : "environment";
+    const stream = await startCamera({ transient: state.diStreamOwned || !state.stream });
+    if (stream) await attachStreamToDi(stream);
+  });
+  $("di-snap-front").addEventListener("click", () => snapDiSide("front"));
+  $("di-snap-back").addEventListener("click", () => snapDiSide("back"));
+
+  $("di-run").addEventListener("click", async () => {
+    if (!frontBlob) {
+      showToast("Snap a close-up Front photo first", "err");
+      return;
+    }
+    const runBtn = $("di-run");
+    runBtn.disabled = true;
+    runBtn.textContent = "Inspecting...";
+    $("di-status").textContent = "Running forensic authenticity & grading check...";
+    try {
+      const fd = new FormData();
+      fd.append("front", frontBlob, "front.jpg");
+      if (backBlob) fd.append("back", backBlob, "back.jpg");
+      const r = await fetch("/api/cards/" + c.id + "/deep-inspect", { method: "POST", body: fd });
+      const d = await r.json();
+      if (!r.ok) {
+        $("di-status").textContent = "Error: " + (d.detail || "failed");
+        runBtn.disabled = false;
+        runBtn.textContent = "Run Deep Inspect";
+        return;
+      }
+      updateHeaderStats(d.stats);
+      syncCardAcrossViews(d.card);
+      openInspector(d.card, modalEl.scrollTop);
+      showToast("Deep inspection complete");
+    } catch (err) {
+      $("di-status").textContent = "Error: " + err.message;
+      runBtn.disabled = false;
+      runBtn.textContent = "Run Deep Inspect";
+    }
   });
 }
+
 fetch("/api/health").then((r) => r.json()).then((d) => updateHeaderStats(d.stats)).catch(() => {});
 
 function openSkanitExportModal() {
@@ -351,10 +1168,12 @@ function openSkanitExportModal() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       const dt = new Date();
-      const stamp = String(dt.getDate()).padStart(2,"0") + String(dt.getMonth()+1).padStart(2,"0") + dt.getFullYear();
+      const stamp = String(dt.getDate()).padStart(2, "0") + String(dt.getMonth() + 1).padStart(2, "0") + dt.getFullYear();
       a.href = url;
       a.download = (backupFile ? "skanit_merged_" : "skanit_pokebatch_") + stamp + ".json";
-      document.body.appendChild(a); a.click(); a.remove();
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
       URL.revokeObjectURL(url);
       const s = d.summary || {};
       let msg = "Downloaded! Added " + s.added_cards + " card(s) (" + s.total_cards_in_export + " total in file).";

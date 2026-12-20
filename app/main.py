@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -16,13 +17,26 @@ from pydantic import BaseModel
 
 from app.db import BASE_DIR, DATA_DIR, get_conn, get_stats, init_db, row_to_card, utc_now
 from app.skanit import build_skanit_export
-from app.tcg_api import lookup_and_verify_card, search_cards_manual
+from app.tcg_api import lookup_and_verify_batch, search_cards_manual
 from app.vision import analyze_batch_image, deep_inspect_card
 
 load_dotenv(BASE_DIR / ".env")
 init_db()
 
-app = FastAPI(title="PokéBatch", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.http_client = httpx.AsyncClient(
+        limits=httpx.Limits(max_connections=30, max_keepalive_connections=15),
+        timeout=httpx.Timeout(15.0),
+    )
+    try:
+        yield
+    finally:
+        await app.state.http_client.aclose()
+
+
+app = FastAPI(title="PokéBatch", version="1.0.0", lifespan=lifespan)
 
 app.mount("/data", StaticFiles(directory=str(DATA_DIR)), name="data")
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
@@ -86,48 +100,47 @@ async def scan_batch(image: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Empty image upload")
 
     try:
-        jpeg_bytes, pil_img = _normalize_jpeg(raw, max_dim=2048, quality=88)
+        jpeg_bytes, pil_img = await asyncio.to_thread(_normalize_jpeg, raw, 2048, 88)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid image: {e}")
 
     batch_uid = uuid.uuid4().hex[:12]
     batch_file = DATA_DIR / "batches" / f"batch_{batch_uid}.jpg"
-    batch_file.write_bytes(jpeg_bytes)
+    await asyncio.to_thread(batch_file.write_bytes, jpeg_bytes)
     batch_web_path = f"/data/batches/{batch_file.name}"
 
-    async with httpx.AsyncClient() as client:
-        try:
-            ai_result = await analyze_batch_image(client, jpeg_bytes, "image/jpeg")
-        except Exception as e:
-            raise HTTPException(status_code=502, detail=f"Vision analysis failed: {e}")
+    client: httpx.AsyncClient = app.state.http_client
+    try:
+        ai_result = await analyze_batch_image(client, jpeg_bytes, "image/jpeg")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Vision analysis failed: {e}")
 
-        detected = ai_result.get("cards") or []
-        if not detected:
-            return {
-                "batch_id": None,
-                "image_path": batch_web_path,
-                "cards": [],
-                "card_count": 0,
-                "total_value": 0.0,
-                "flagged_count": 0,
-                "spoken_summary": "No cards detected in frame. Adjust lighting or layout and try again.",
-                "frame_notes": ai_result.get("frame_notes", ""),
-            }
+    detected = ai_result.get("cards") or []
+    if not detected:
+        return {
+            "batch_id": None,
+            "image_path": batch_web_path,
+            "cards": [],
+            "card_count": 0,
+            "total_value": 0.0,
+            "flagged_count": 0,
+            "spoken_summary": "No cards detected in frame. Adjust lighting or layout and try again.",
+            "frame_notes": ai_result.get("frame_notes", ""),
+        }
 
-        lookup_tasks = [
-            lookup_and_verify_card(
-                client,
-                name=c.get("name", ""),
-                card_number=c.get("card_number", ""),
-                set_total=c.get("set_total", ""),
-                set_name_guess=c.get("set_name_guess", ""),
-                hp=c.get("hp", ""),
-                variant=c.get("variant", "normal"),
-                edition=c.get("edition", ""),
-            )
-            for c in detected
-        ]
-        verifications = await asyncio.gather(*lookup_tasks)
+    # Crop cards on a worker thread in parallel with official TCG DB + pricing lookup!
+    crop_specs = [
+        (idx, c.get("bbox") or [], DATA_DIR / "crops" / f"b_{batch_uid}_{idx}_{uuid.uuid4().hex[:6]}.jpg")
+        for idx, c in enumerate(detected)
+    ]
+
+    def _crop_all() -> list[str]:
+        return [_crop_card(pil_img, bbox, out_path) for _, bbox, out_path in crop_specs]
+
+    verifications, crop_paths = await asyncio.gather(
+        lookup_and_verify_batch(client, detected),
+        asyncio.to_thread(_crop_all),
+    )
 
     now = utc_now()
     saved_cards: list[dict[str, Any]] = []
@@ -143,9 +156,7 @@ async def scan_batch(image: UploadFile = File(...)):
         )
         batch_id = cur.lastrowid
 
-        for idx, (c, ver) in enumerate(zip(detected, verifications)):
-            crop_name = f"b{batch_id}_{idx}_{uuid.uuid4().hex[:6]}.jpg"
-            crop_web_path = _crop_card(pil_img, c.get("bbox") or [], DATA_DIR / "crops" / crop_name)
+        for idx, (c, ver, crop_web_path) in enumerate(zip(detected, verifications, crop_paths)):
 
             best = ver.get("best") or {}
             ai_reasons = list(c.get("fake_reasons") or [])
@@ -271,9 +282,14 @@ async def list_cards(
     where = []
     params: list[Any] = []
     if q.strip():
-        like = f"%{q.strip()}%"
-        where.append("(name LIKE ? OR official_name LIKE ? OR set_name LIKE ? OR official_set_name LIKE ? OR card_number LIKE ?)")
-        params.extend([like, like, like, like, like])
+        q_norm = q.strip().replace("\u2019", "'").replace("\u2018", "'")
+        like = f"%{q_norm}%"
+        like_no_apos = f"%{q_norm.replace(chr(39), '')}%"
+        where.append(
+            "(name LIKE ? OR official_name LIKE ? OR set_name LIKE ? OR official_set_name LIKE ? OR card_number LIKE ? "
+            "OR REPLACE(name, '''', '') LIKE ? OR REPLACE(official_name, '''', '') LIKE ?)"
+        )
+        params.extend([like, like, like, like, like, like_no_apos, like_no_apos])
     if filter == "flagged":
         where.append("(user_auth_status = 'confirmed_fake' OR (user_auth_status = '' AND fake_risk IN ('suspect_fake', 'check_closely')))")
     elif filter == "high_value":
@@ -296,6 +312,9 @@ async def list_cards(
 
 
 class CardPatch(BaseModel):
+    name: str | None = None
+    set_name: str | None = None
+    card_number: str | None = None
     condition_estimate: str | None = None
     variant: str | None = None
     quantity: int | None = None
@@ -304,6 +323,25 @@ class CardPatch(BaseModel):
     worth_grading: bool | None = None
     select_candidate_id: str | None = None
     candidate_override: dict[str, Any] | None = None
+
+
+def _refresh_batch_totals(conn, batch_id: int | None) -> None:
+    if not batch_id:
+        return
+    row = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS cnt,
+            COALESCE(SUM(COALESCE(market_price, 0) * quantity), 0.0) AS val,
+            SUM(CASE WHEN (user_auth_status = 'confirmed_fake' OR (user_auth_status = '' AND fake_risk IN ('suspect_fake', 'check_closely'))) THEN 1 ELSE 0 END) AS flagged
+        FROM cards WHERE batch_id = ?
+        """,
+        (batch_id,),
+    ).fetchone()
+    conn.execute(
+        "UPDATE batches SET card_count=?, total_value=?, flagged_count=? WHERE id=?",
+        (int(row["cnt"] or 0), round(float(row["val"] or 0.0), 2), int(row["flagged"] or 0), batch_id),
+    )
 
 
 @app.patch("/api/cards/{card_id}")
@@ -315,10 +353,18 @@ async def patch_card(card_id: int, body: CardPatch):
         card = row_to_card(row)
 
         updates: dict[str, Any] = {}
+        if body.name is not None and body.name.strip():
+            updates["name"] = body.name.strip()
+        if body.set_name is not None:
+            updates["set_name"] = body.set_name.strip()
+        if body.card_number is not None:
+            updates["card_number"] = body.card_number.strip()
         if body.condition_estimate is not None:
             updates["condition_estimate"] = body.condition_estimate
         if body.variant is not None:
             updates["variant"] = body.variant
+            if not body.candidate_override and not body.select_candidate_id:
+                updates["price_variant"] = body.variant
         if body.quantity is not None:
             updates["quantity"] = max(1, int(body.quantity))
         if body.notes is not None:
@@ -360,6 +406,7 @@ async def patch_card(card_id: int, body: CardPatch):
         if updates:
             cols = ", ".join(f"{k} = ?" for k in updates.keys())
             conn.execute(f"UPDATE cards SET {cols} WHERE id = ?", [*updates.values(), card_id])
+            _refresh_batch_totals(conn, card.get("batch_id"))
 
         new_row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
         stats = get_stats(conn)
@@ -379,18 +426,18 @@ async def card_deep_inspect(
         card = row_to_card(row)
 
     front_raw = await front.read()
-    front_jpg, _ = _normalize_jpeg(front_raw, max_dim=1800, quality=92)
+    front_jpg, _ = await asyncio.to_thread(_normalize_jpeg, front_raw, 1800, 92)
     back_jpg = None
     if back is not None:
         back_raw = await back.read()
         if back_raw:
-            back_jpg, _ = _normalize_jpeg(back_raw, max_dim=1800, quality=92)
+            back_jpg, _ = await asyncio.to_thread(_normalize_jpeg, back_raw, 1800, 92)
 
-    async with httpx.AsyncClient() as client:
-        try:
-            report = await deep_inspect_card(client, front_jpg, back_jpg, card)
-        except Exception as e:
-            raise HTTPException(status_code=502, detail=f"Deep inspection failed: {e}")
+    client: httpx.AsyncClient = app.state.http_client
+    try:
+        report = await deep_inspect_card(client, front_jpg, back_jpg, card)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Deep inspection failed: {e}")
 
     verdict = report.get("verdict", "check_closely")
     with get_conn() as conn:
@@ -405,15 +452,41 @@ async def card_deep_inspect(
 
 @app.get("/api/search-tcg")
 async def search_tcg(q: str = Query(min_length=2)):
-    async with httpx.AsyncClient() as client:
-        results = await search_cards_manual(client, q)
+    results = await search_cards_manual(app.state.http_client, q)
     return {"results": results}
+
+
+class BulkDeleteRequest(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/cards/bulk-delete")
+async def bulk_delete_cards(body: BulkDeleteRequest):
+    ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not ids:
+        raise HTTPException(status_code=400, detail="No card IDs provided")
+    placeholders = ",".join("?" for _ in ids)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT DISTINCT batch_id FROM cards WHERE id IN ({placeholders}) AND batch_id IS NOT NULL",
+            ids,
+        ).fetchall()
+        batch_ids = [r["batch_id"] for r in rows]
+        cur = conn.execute(f"DELETE FROM cards WHERE id IN ({placeholders})", ids)
+        deleted = cur.rowcount
+        for bid in batch_ids:
+            _refresh_batch_totals(conn, bid)
+        stats = get_stats(conn)
+    return {"ok": True, "deleted": deleted, "stats": stats}
 
 
 @app.delete("/api/cards/{card_id}")
 async def delete_card(card_id: int):
     with get_conn() as conn:
+        row = conn.execute("SELECT batch_id FROM cards WHERE id = ?", (card_id,)).fetchone()
+        batch_id = row["batch_id"] if row else None
         conn.execute("DELETE FROM cards WHERE id = ?", (card_id,))
+        _refresh_batch_totals(conn, batch_id)
         stats = get_stats(conn)
     return {"ok": True, "stats": stats}
 

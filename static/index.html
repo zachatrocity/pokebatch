@@ -55,7 +55,13 @@
     .tab-pane.active { display: flex; }
     .studio-wrap { display: flex; flex-direction: column; gap: 10px; padding: 10px; max-width: 1100px; width: 100%; margin: 0 auto; }
     .camera-box { position: relative; width: 100%; aspect-ratio: 4 / 3; max-height: 62dvh; background: #000; border-radius: 14px; overflow: hidden; border: 1px solid var(--border); }
-    video#cam { width: 100%; height: 100%; object-fit: cover; display: block; }
+    video#cam { position: absolute; top: 50%; left: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); object-fit: cover; display: block; }
+    video#cam.rotated-sideways { object-fit: contain; }
+    .stat-pill.queue { color: #d8b4fe; border-color: rgba(168,85,247,.55); animation: pulse 1.2s infinite; }
+    .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(16px); background: rgba(20, 25, 35, 0.96); color: var(--text); border: 1px solid var(--border); padding: 10px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,0.45); opacity: 0; pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease; z-index: 90; max-width: 90vw; text-align: center; }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .toast.ok { border-color: rgba(34,197,94,.6); color: #86efac; }
+    .toast.err { border-color: rgba(239,68,68,.7); color: #fca5a5; }
     .grid-overlay { position: absolute; inset: 6% 5%; pointer-events: none; display: grid; gap: 10px; }
     .grid-overlay.grid-2x3 { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(2, 1fr); }
     .grid-overlay.grid-2x2 { grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr); }
@@ -94,6 +100,12 @@
     .card-tile:hover { border-color: var(--accent2); transform: translateY(-1px); }
     .card-tile.suspect { border-color: rgba(239,68,68,0.75); }
     .card-tile.check { border-color: rgba(245,158,11,0.65); }
+    .card-tile.selected { border-color: var(--accent2); box-shadow: 0 0 0 2px rgba(96,165,250,0.45); }
+    .select-check { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 999px; border: 2px solid rgba(255,255,255,0.75); background: rgba(11,14,20,0.72); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 800; pointer-events: none; }
+    .card-tile.selected .select-check { background: var(--accent); border-color: var(--accent2); }
+    .bulk-bar { display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 12px; background: var(--surface); border: 1px solid rgba(59,130,246,0.5); border-radius: 10px; }
+    .bulk-bar.open { display: flex; }
+    .bulk-bar-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .card-thumb-wrap { position: relative; aspect-ratio: 3 / 4; background: #0d1117; overflow: hidden; }
     .card-thumb-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .badge-overlay { position: absolute; top: 6px; left: 6px; padding: 3px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; background: rgba(11,14,20,0.85); border: 1px solid rgba(255,255,255,0.2); }
@@ -124,17 +136,32 @@
     .compare-pane { background: #0b0e14; border: 1px solid var(--border); border-radius: 10px; padding: 8px; text-align: center; }
     .compare-pane img { width: 100%; max-height: 290px; object-fit: contain; border-radius: 6px; }
     .compare-label { font-size: 11px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+    .di-cam-box { position: relative; width: 100%; aspect-ratio: 4 / 3; max-height: 260px; background: #000; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+    .di-cam-box video { position: absolute; top: 50%; left: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); object-fit: cover; display: block; }
+    .di-cam-box video.rotated-sideways { object-fit: contain; }
+    .di-cam-hud { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; z-index: 3; }
+    .di-cam-placeholder { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: radial-gradient(circle at center, #182131, #0b0e14); text-align: center; padding: 14px; z-index: 4; }
+    .di-cam-placeholder.hidden { display: none; }
+    .di-snaps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .di-snap-slot { background: #0b0e14; border: 1px dashed var(--border); border-radius: 8px; padding: 6px; text-align: center; position: relative; min-height: 92px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+    .di-snap-slot.filled { border-style: solid; border-color: rgba(34,197,94,.5); }
+    .di-snap-slot img { width: 100%; max-height: 120px; object-fit: contain; border-radius: 4px; display: block; }
+    .di-snap-head { width: 100%; display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); font-weight: 600; }
+    .di-clear-btn { background: none; border: none; color: #fca5a5; cursor: pointer; font-size: 12px; font-weight: 700; padding: 0 4px; }
     .box { background: var(--surface2); border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
     .box.danger { border-color: rgba(239,68,68,.55); background: rgba(239,68,68,.08); }
     .box.warn { border-color: rgba(245,158,11,.55); background: rgba(245,158,11,.08); }
     .box.ok { border-color: rgba(34,197,94,.45); background: rgba(34,197,94,.07); }
     .reason-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.45; }
-    .cand-list { display: flex; flex-direction: column; gap: 6px; }
-    .cand-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); cursor: pointer; }
-    .cand-row.selected { border-color: var(--accent2); background: rgba(59,130,246,0.12); }
-    .cand-row img { width: 38px; height: 53px; object-fit: cover; border-radius: 4px; }
-    .cand-info { flex: 1; font-size: 12px; }
-    .cand-price { font-weight: 700; color: var(--green); font-size: 13px; }
+    .cand-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .cand-card { display: flex; flex-direction: column; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); overflow: hidden; cursor: pointer; transition: transform 0.12s, border-color 0.12s; }
+    .cand-card:hover { border-color: var(--accent2); transform: translateY(-1px); }
+    .cand-card.selected { border-color: var(--accent2); background: rgba(59,130,246,0.14); box-shadow: 0 0 0 1px var(--accent2); }
+    .cand-card-img { position: relative; aspect-ratio: 5 / 7; background: #0b0e14; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 6px; }
+    .cand-card-img img { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: 4px; }
+    .cand-card-body { padding: 8px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+    .cand-card-title { font-weight: 700; line-height: 1.25; }
+    .cand-card-sub { font-size: 11px; color: var(--muted); line-height: 1.3; }
     .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
     .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
     .batch-item { display: flex; gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px; align-items: center; }
@@ -145,6 +172,7 @@
   <header>
     <div class="brand"><span class="brand-dot"></span> PokéBatch</div>
     <div class="header-stats">
+      <span class="stat-pill queue" id="hdr-queue" style="display:none">0 scanning</span>
       <span class="stat-pill" id="hdr-count">0 cards</span>
       <span class="stat-pill money" id="hdr-value">$0.00</span>
       <span class="stat-pill warn" id="hdr-flagged" style="display:none">0 flagged</span>
@@ -175,6 +203,7 @@
             </div>
             <div class="cam-mini-btns">
               <button class="icon-btn" id="btn-grid">Grid: 6</button>
+              <button class="icon-btn" id="btn-rotate" title="Rotate camera 90°">↻ 0°</button>
               <button class="icon-btn" id="btn-flip">Flip</button>
               <button class="icon-btn" id="btn-torch" style="display:none">Light</button>
               <button class="icon-btn on" id="btn-voice">Voice: ON</button>
@@ -224,8 +253,18 @@
       <div class="catalog-wrap">
         <div class="toolbar">
           <input type="search" id="catalog-search" class="search-input" placeholder="Search Pokémon, set, card number..." />
+          <button class="btn sm" id="btn-bulk-mode">Select</button>
           <button class="btn sm success" id="btn-skanit-export">Export to Skanit</button>
           <a class="btn sm" href="/api/export.csv" download>Export CSV</a>
+        </div>
+        <div id="bulk-bar" class="bulk-bar">
+          <span id="bulk-count" style="font-size:13px;font-weight:700;">0 selected</span>
+          <div class="bulk-bar-actions">
+            <button class="btn sm" id="btn-bulk-all">Select All</button>
+            <button class="btn sm" id="btn-bulk-clear">Clear</button>
+            <button class="btn danger sm" id="btn-bulk-delete" disabled>Delete Selected</button>
+            <button class="btn sm" id="btn-bulk-done">Done</button>
+          </div>
         </div>
         <div class="filter-pills">
           <button class="pill active" data-filter="all">All</button>
@@ -250,8 +289,9 @@
     <div class="modal" id="modal-body"></div>
   </div>
 
+  <div id="toast" class="toast" aria-live="polite"></div>
   <canvas id="capture-canvas" style="display:none"></canvas>
   <canvas id="motion-canvas" width="96" height="54" style="display:none"></canvas>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

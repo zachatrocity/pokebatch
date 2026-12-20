@@ -93,6 +93,12 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_cards_batch ON cards(batch_id);
             CREATE INDEX IF NOT EXISTS idx_cards_name ON cards(name);
             CREATE INDEX IF NOT EXISTS idx_cards_fake ON cards(fake_risk);
+
+            CREATE TABLE IF NOT EXISTS tcg_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                fetched_at REAL NOT NULL
+            );
             """
         )
 
@@ -127,6 +133,34 @@ def row_to_card(row: sqlite3.Row) -> dict[str, Any]:
         d["deep_inspect"] = None
     d["worth_grading"] = bool(d.get("worth_grading"))
     return d
+
+
+def get_tcg_cache(cache_key: str, ttl: float) -> list[dict[str, Any]] | None:
+    import time
+    now = time.time()
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT payload_json, fetched_at FROM tcg_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+            if row and (now - float(row["fetched_at"])) < ttl:
+                return json.loads(row["payload_json"])
+    except Exception:
+        pass
+    return None
+
+
+def set_tcg_cache(cache_key: str, payload: list[dict[str, Any]]) -> None:
+    import time
+    try:
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO tcg_cache (cache_key, payload_json, fetched_at) VALUES (?, ?, ?)",
+                (cache_key, json.dumps(payload), time.time()),
+            )
+    except Exception:
+        pass
 
 
 def get_stats(conn: sqlite3.Connection) -> dict[str, Any]:
