@@ -1,34 +1,133 @@
 # PokéBatch
 
-Live multi-card (4–6 cards at a time) Pokémon TCG camera scanner with live TCGplayer market pricing, dual-layer counterfeit spotting, spoken completion cues, and a local SQLite catalog.
+> Scan 4–6 Pokémon TCG cards per frame with live TCGplayer/Cardmarket pricing, counterfeit spotting, spoken completion cues, and local SQLite cataloging.
+
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+![PokéBatch Live Multi-Card Scanner](docs/screenshots/live-scanner.jpg)
+
+---
+
+## Why PokéBatch?
+
+Scanning binders one card at a time on a phone app takes forever. **PokéBatch** turns any overhead webcam or phone camera into a hands-free **4–6 card batch station**:
+
+1. Lay 4–6 cards on a dark surface inside the 2×3 or 2×2 guide.
+2. Auto-Scan watches for motion, waits for your hand to clear, and captures a full-res frame.
+3. Vision AI identifies every card, crops each one individually, and checks for visual counterfeit tells.
+4. Parallel REST lookups pull live **TCGplayer** & **Cardmarket** pricing, cross-check official HP/collector numbers, and speak the batch total out loud so you never have to look at the screen before swapping the next 6 cards.
+
+```mermaid
+flowchart LR
+    A[Overhead Webcam<br/>4–6 Cards] -->|Auto-Scan Motion Detect| B[Vision AI<br/>codex-cli / gemini-cli / API]
+    B -->|Per-Card Crops + Visual Checks| C[Parallel REST Pricing<br/>pokemontcg.io + TCGdex]
+    C -->|6h SQLite Cache + Official Cross-Check| D[(Local SQLite Catalog)]
+    D --> E[Voice Readout + Live UI<br/>CSV & Skanit Export]
+```
+
+---
 
 ## Features
 
-- **Hands-Free Batch Camera Studio:** Live overhead camera with toggleable 2×3 (6-card) / 2×2 (4-card) grid guide, rear camera + torch toggle, and automatic swap-and-settle motion detection.
-- **Spoken Completion Cues:** Announces batch totals, any suspect fake alerts, and when to swap for the next batch via Web Speech + audio chimes.
-- **Local CLI Harnesses & API Support:** Defaults to local `codex-cli` (`codex exec --image --output-schema`) or `gemini-cli`, with optional `openrouter`, `openai`, or `gemini` API fallbacks.
-- **Live TCGplayer Pricing:** Parallel lookups against the official Pokémon TCG API (`api.pokemontcg.io`) matching exact variants (`1stEditionHolofoil`, `holofoil`, `reverseHolofoil`, `normal`, etc.) with Low/Market/High prices and direct TCGplayer links.
-- **Dual-Layer Fake Spotting:**
-  1. Visual forensic check (typography/kerning, `Pokémon` accent, missing texture on Full Art/VMAX/VSTAR/SIR, flat vertical rainbow holo sheen, borders, energy symbols, copyright footer).
-  2. Official database cross-check (flags HP mismatches and unknown collector numbers automatically).
-  3. **Card Inspector & Deep Forensic Check:** Side-by-side comparison of your cropped scan against official card artwork, print/set candidate switcher, and close-up Front + Back forensic authenticity & PSA centering/grade check.
-- **SQLite Catalog & Export:** Search, filter (`Suspect / Check`, `$10+ Hits`, `Worth Grading`, `Needs Review`), undo batches, edit condition/quantity/notes, and export CSV.
+### Hands-Free Batch Camera Studio
+- **2×3 (6-card) & 2×2 (4-card) live overlays** with 90° camera rotation (`0° / 90° / 180° / 270°`), camera flip, torch toggle, and photo upload fallback.
+- **Swap-and-settle Auto-Scan** detects when you swap cards, waits for the frame to stabilize, and triggers automatically.
+- **Spoken completion cues** announce batch totals, high-value hits, counterfeit warnings, and when to swap the next batch via Web Speech + audio chimes.
 
-## Setup
+### Fast Parallel Pricing & Multi-Language Matching
+- Queries **`api.pokemontcg.io`** and **`api.tcgdex.net`** concurrently over a persistent HTTP/2 client with a **6-hour SQLite price cache**.
+- Matches exact print variants (`1stEditionHolofoil`, `holofoil`, `reverseHolofoil`, `normal`, etc.) with Low / Market / High prices and direct TCGplayer links.
+- Handles special-character card names (`Team Rocket's Wobbuffet`, `Misty's Lapras`, `Farfetch'd`, `Pikachu & Zekrom-GX`, `Flabébé`, `Nidoran♀`, promo/gallery numbers) and routes non-English cards (e.g. Japanese) to language-specific TCGdex endpoints.
+
+### Dual-Layer Counterfeit Spotting & Webcam Deep Inspect
+- **Pass 1 — Batch Visual Forensics:** Flags typography/kerning errors, missing `é` accents, missing texture on Full Art / VMAX / VSTAR / SIR, vertical rainbow sheen, border issues, and energy symbol anomalies.
+- **Pass 2 — Database Cross-Check:** Automatically flags HP mismatches and unmatched collector numbers against official card records.
+- **Pass 3 — Inline Webcam Deep Forensic Check:** Open any card in the Inspector to snap close-up **Front & Back** photos straight from your webcam for texture, font, blue-back contrast, and PSA centering/grade analysis (Auto-Scan pauses automatically while inspecting).
+
+### Catalog, Visual Re-Match & Export
+- Searchable SQLite catalog with quick filters (**Suspect / Check**, **$10+ Hits**, **Worth Grading**, **Needs Review**), batch history + one-click undo, and **multi-select bulk delete** (with Shift+click range selection).
+- **2-column visual TCG search grid** inside the Card Inspector to switch matched prints at a glance.
+- **Export to CSV** or **Export to Skanit JSON** (maps cards to exact TCGdex IDs and merges cleanly into an existing `skanit_backup_*.json`).
+
+---
+
+## Screenshots
+
+### Catalog & Value Tracking
+![PokéBatch Catalog](docs/screenshots/catalog.jpg)
+
+### Card Inspector — Side-by-Side Comparison & Webcam Deep Forensic Check
+![PokéBatch Card Inspector](docs/screenshots/inspector.jpg)
+
+---
+
+## Quick Start
+
+### 1. Install
 
 ```bash
+git clone https://github.com/zachatrocity/pokebatch.git
+cd pokebatch
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
-# Default uses local Codex CLI (ensure `codex login` is active)
-# Or set VISION_PROVIDER=gemini-cli (ensure `gemini` CLI is authenticated)
+```
+
+### 2. Choose a Vision Backend (`.env`)
+
+PokéBatch works out of the box with local CLI harnesses (no separate API billing needed if you already have a subscription) or standard vision APIs:
+
+| `VISION_PROVIDER` | Requirements | Notes |
+|---|---|---|
+| `codex-cli` *(default)* | `codex` CLI logged in (`codex login`) | Uses `codex exec --image --output-schema` |
+| `gemini-cli` | `gemini` CLI authenticated | Local Gemini CLI harness |
+| `openrouter` | `OPENROUTER_API_KEY` | Default model: `google/gemini-2.5-flash` |
+| `openai` | `OPENAI_API_KEY` | Default model: `gpt-4o` |
+| `gemini` | `GEMINI_API_KEY` | Default model: `gemini-2.5-flash` |
+
+Optional: set `POKEMONTCG_API_KEY` ([free key](https://dev.pokemontcg.io/)) for higher Pokémon TCG API rate limits.
+
+### 3. Run
+
+```bash
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8795
 ```
 
-### HTTPS for Phone Camera (Tailnet Only)
+Open **http://127.0.0.1:8795** in your browser.
 
-Mobile browsers require HTTPS for `getUserMedia()`. Expose privately on your tailnet with:
+### Mobile Camera over HTTPS (Tailscale)
+
+Mobile browsers require HTTPS for webcam (`getUserMedia`) access. Expose PokéBatch privately on your tailnet with zero port forwarding:
 
 ```bash
 tailscale serve --bg --https=8447 http://127.0.0.1:8795
 ```
+
+> **Security note:** PokéBatch has no built-in authentication and is designed to bind to `127.0.0.1` only (or stay behind a private Tailscale tailnet). Do not expose it directly to the public internet.
+
+---
+
+## Project Structure
+
+```text
+pokebatch/
+├── app/
+│   ├── main.py       # FastAPI routes, batch scan pipeline, CSV/Skanit endpoints
+│   ├── vision.py     # Multi-provider vision adapter (CLI harnesses + REST APIs)
+│   ├── tcg_api.py    # Parallel pokemontcg.io + TCGdex pricing & special-char matching
+│   ├── db.py         # SQLite WAL schema, catalog queries, 6h price cache
+│   └── skanit.py     # Skanit JSON export & backup merge
+├── static/
+│   ├── index.html    # Single-page dark-mode studio UI
+│   └── app.js        # Camera, auto-scan motion loop, voice cues, inspector & bulk actions
+├── docs/screenshots/ # README screenshots
+├── .env.example
+└── requirements.txt
+```
+
+## License
+
+[MIT](LICENSE)
