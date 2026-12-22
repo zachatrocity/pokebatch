@@ -1,6 +1,7 @@
 .env
 .venv/
 data/
+/notes/
 __pycache__/
 *.py[cod]
 *.db

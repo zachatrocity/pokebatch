@@ -1,6 +1,6 @@
 // Codex negotiates the call locally; only the microphone goes on the WebRTC track.
 const liveVoice = (() => {
-  const start = document.getElementById("voice-start");
+  const startButtons = document.querySelectorAll("#voice-start, #notes-voice");
   const panel = document.getElementById("voice-panel");
   const status = document.getElementById("voice-status");
   const caption = document.getElementById("voice-caption");
@@ -26,7 +26,7 @@ const liveVoice = (() => {
     caption.textContent = error;
     end.textContent = "Dismiss";
     mute.disabled = true;
-    start.disabled = false;
+    for (const button of startButtons) button.disabled = false;
     readout.disabled = false;
   }
 
@@ -80,7 +80,7 @@ const liveVoice = (() => {
       call.ready = true;
       mute.disabled = false;
       updateStatus(call);
-      caption.textContent = "Ask about your latest batch or search your collection.";
+      caption.textContent = "Ask about a batch, search your collection, or update your notes.";
       for (const batch of call.pending) sendBatch(call, batch);
       call.pending.length = 0;
     } else if (msg.type === "input_transcript.added" || msg.type === "output_transcript.added") {
@@ -100,7 +100,7 @@ const liveVoice = (() => {
   async function connect() {
     const call = { pending: [], user: { text: "", at: -Infinity }, assistant: { text: "", at: -Infinity } };
     current = call;
-    start.disabled = true;
+    for (const button of startButtons) button.disabled = true;
     readout.disabled = true;
     window.speechSynthesis?.cancel();
     panel.hidden = false;
@@ -108,7 +108,7 @@ const liveVoice = (() => {
     mute.textContent = "Mute";
     end.textContent = "End chat";
     status.textContent = "Starting chat…";
-    caption.textContent = "Allow your microphone. Audio and card details go to OpenAI through your Codex login.";
+    caption.textContent = "Allow your microphone. OpenAI receives audio, card details and any notes accessed during chat.";
     try {
       if (!navigator.mediaDevices || !window.RTCPeerConnection) throw new Error("Use HTTPS or localhost in a WebRTC browser.");
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -144,7 +144,12 @@ const liveVoice = (() => {
         if (msg.type === "error") stop(call, msg.message);
         if (msg.type === "lookup") {
           call.assistant.text = "";
-          caption.textContent = "Looking up cards in your catalog…";
+          caption.textContent = msg.tool === "read_notes" ? "Reading your notes…"
+            : msg.tool === "edit_notes" ? "Updating your notes…" : "Looking up cards in your catalog…";
+        }
+        if (msg.type === "notes_changed") {
+          notesEditor.refresh();
+          showToast("Live Chat updated collection.md");
         }
         if (msg.type === "answer") {
           try {
@@ -159,7 +164,7 @@ const liveVoice = (() => {
     }
   }
 
-  start.onclick = connect;
+  for (const button of startButtons) button.onclick = connect;
   mute.onclick = () => {
     current.mic.enabled = !current.mic.enabled;
     updateStatus(current);

@@ -44,8 +44,14 @@ flowchart LR
 Choose **Live Chat** and allow microphone access. Ask “What was the best hit in that batch?” or “Do I already have a Lapras?” **Mute** pauses microphone input; **End chat** releases the microphone and restores the normal **Readout** setting. Scanning works independently.
 
 - Requires a voice-enabled ChatGPT login (`codex login`) on the host and a Codex CLI with realtime v3 (tested with 0.179.0). Uses Codex plan limits, not an OpenAI API key. One call at a time.
-- Microphone audio goes to OpenAI via WebRTC. Chat receives the latest batch, new scan results, and read-only catalog lookups, not the camera feed. The voice thread has no shell, file or account-management tools.
+- Microphone audio goes to OpenAI via WebRTC. Chat receives the latest batch, new scan results, read-only catalog lookups, and notes it accesses, not the camera feed. Its only write tool edits the shared collection notebook.
 - By default use `http://127.0.0.1:8795` or `http://localhost:8795`. For Tailscale Serve, set `POKEBATCH_VOICE_ORIGIN` to the exact HTTPS origin including the port (no trailing slash) and `POKEBATCH_VOICE_USER` to the allowed Tailscale login in `.env`, then restart. Only use this behind Tailscale Serve with the app bound to loopback. The identity header must come from the trusted proxy.
+
+### Collection notes
+
+**Notes** edits one plain Markdown file, `notes/collection.md`, created on first save. It autosaves as you type. The file is excluded from Git and uses the same localhost or Tailscale owner access as Live Chat.
+
+Start **Live Chat** from Notes or the scanner. Try “Make a checklist for my Team Rocket set,” “Check off Wobbuffet,” or “Which cards are still missing from my list?” Chat reads saved notes on demand and can append or change individual passages. If another edit arrives while you have an unsaved draft, autosave pauses and both versions are shown.
 
 ### Fast Parallel Pricing & Multi-Language Matching
 - Queries **`api.pokemontcg.io`** and **`api.tcgdex.net`** concurrently over a persistent HTTP/2 client with a **6-hour SQLite price cache**.

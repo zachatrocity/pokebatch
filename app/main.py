@@ -16,6 +16,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel
 
 from app.db import BASE_DIR, DATA_DIR, get_conn, get_stats, init_db, row_to_card, utc_now
+from app.notes import router as notes_router
 from app.skanit import build_skanit_export
 from app.tcg_api import lookup_and_verify_batch, search_cards_manual
 from app.vision import analyze_batch_image, deep_inspect_card
@@ -39,6 +40,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="PokéBatch", version="1.0.0", lifespan=lifespan)
 app.include_router(voice_router)
+app.include_router(notes_router)
 
 app.mount("/data", StaticFiles(directory=str(DATA_DIR)), name="data")
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")

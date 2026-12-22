@@ -135,6 +135,16 @@
     .tag.grade { color: #d8b4fe; border-color: rgba(168,85,247,.5); }
     .catalog-wrap { padding: 12px; max-width: 1100px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    #tab-notes .catalog-wrap { flex: 1; max-width: 940px; }
+    #tab-notes .toolbar strong { font: 600 14px ui-monospace, monospace; }
+    #notes-status { margin-right: auto; font-size: 12px; color: var(--muted); }
+    #notes-status.warn { color: var(--amber); }
+    #tab-notes textarea { width: 100%; resize: vertical; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; font: 16px/1.6 ui-monospace, monospace; tab-size: 2; }
+    #tab-notes textarea:focus { outline: 2px solid var(--accent); }
+    #notes-editor { flex: 1; min-height: 42dvh; }
+    #notes-conflict:not([hidden]) { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--amber); border-radius: 12px; font-size: 13px; }
+    #tab-notes small { color: var(--muted); line-height: 1.5; }
+    @media (max-width: 480px) { nav.tabs button { padding-inline: 2px; font-size: 12px; } }
     input.search-input, input.text-input, select.select-input { background: var(--surface); border: 1px solid var(--border); color: var(--text); padding: 9px 12px; border-radius: 10px; font-size: 13px; outline: none; }
     input.search-input { flex: 1; min-width: 180px; }
     .filter-pills { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -202,6 +212,7 @@
     <button class="active" data-tab="studio">Live Scanner</button>
     <button data-tab="catalog">Catalog</button>
     <button data-tab="batches">Batches</button>
+    <button data-tab="notes">Notes</button>
   </nav>
 
   <main>
@@ -217,7 +228,7 @@
             <button class="icon-btn" id="btn-grid">Grid: 6</button>
             <button class="icon-btn" id="btn-torch" style="display:none">Light</button>
             <button class="icon-btn on" id="btn-voice" title="Read batch summaries aloud">Readout: ON</button>
-            <button class="icon-btn" id="voice-start" title="Send microphone audio and card details to OpenAI via Codex">Live Chat</button>
+            <button class="icon-btn" id="voice-start" title="Talk to Codex about cards and collection notes">Live Chat</button>
           </div>
         </div>
         <div class="camera-box">
@@ -302,6 +313,28 @@
         <div id="batches-list" style="display:flex;flex-direction:column;gap:10px;"></div>
       </div>
     </section>
+
+    <section id="tab-notes" class="tab-pane">
+      <div class="catalog-wrap">
+        <div class="toolbar">
+          <strong>collection.md</strong>
+          <span id="notes-status" role="status"></span>
+          <button class="btn sm" id="notes-voice">Live Chat</button>
+          <button class="btn sm success" id="notes-save" disabled>Save</button>
+        </div>
+        <textarea id="notes-editor" aria-label="Collection notes in Markdown" spellcheck="false" autocapitalize="off" disabled placeholder="## Sets I'm collecting&#10;&#10;- [ ] Team Rocket's Wobbuffet #082/182&#10;- [ ] Misty's Lapras #050/182"></textarea>
+        <div id="notes-conflict" hidden>
+          <strong>Saved version changed while you were editing</strong>
+          <span>Your draft is above. Copy any changes you want from the saved version below before saving your draft.</span>
+          <textarea id="notes-latest" aria-label="Latest saved Markdown" rows="5" readonly></textarea>
+          <div class="toolbar">
+            <button class="btn sm" id="notes-use-latest">Use saved version</button>
+            <button class="btn sm danger" id="notes-save-draft">Replace with my draft</button>
+          </div>
+        </div>
+        <small>Raw Markdown · Autosaves on this server. Live Chat can read and edit saved notes through OpenAI. Try “Mark Lapras as collected in my checklist.”</small>
+      </div>
+    </section>
   </main>
 
   <div id="modal-backdrop" class="modal-backdrop">
@@ -326,7 +359,8 @@
     <button class="icon-btn flip-y" title="Mirror top and bottom">Flip V</button>
     <button class="icon-btn reset-frame" title="Restore 4:3 with no rotation or flips">Reset</button>
   </template>
-  <script src="/static/voice.js?v=3"></script>
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/notes.js?v=1"></script>
+  <script src="/static/voice.js?v=4"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

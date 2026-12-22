@@ -73,6 +73,7 @@ document.querySelectorAll("nav.tabs button").forEach((btn) => {
     $("tab-" + btn.dataset.tab).classList.add("active");
     if (btn.dataset.tab === "catalog") loadCatalog();
     if (btn.dataset.tab === "batches") loadBatches();
+    if (btn.dataset.tab === "notes") notesEditor.refresh();
   });
 });
 
