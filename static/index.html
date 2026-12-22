@@ -88,6 +88,13 @@
     .cam-mini-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
     .icon-btn { background: rgba(11, 14, 20, 0.8); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.18); color: var(--text); padding: 6px 10px; border-radius: 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
     .icon-btn.on { border-color: var(--green); color: var(--green); }
+    .icon-btn:disabled { opacity: .55; cursor: default; }
+    #voice-start { color: #bfdbfe; border-color: var(--accent); }
+    #voice-panel:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: 100%; padding-top: 8px; }
+    #voice-status { font-size: 13px; font-weight: 700; color: var(--accent2); margin-right: auto; }
+    #voice-caption { flex-basis: 100%; color: var(--text); font-size: 13px; line-height: 1.35; max-height: 3.1em; overflow: auto; }
+    #voice-play[hidden] { display: none; }
+    header { flex-wrap: wrap; }
     .cam-placeholder { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: radial-gradient(circle at center, #182131, #0b0e14); text-align: center; padding: 20px; }
     .cam-placeholder.hidden { display: none; }
     .controls-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -181,6 +188,14 @@
       <span class="stat-pill money" id="hdr-value">$0.00</span>
       <span class="stat-pill warn" id="hdr-flagged" style="display:none">0 flagged</span>
     </div>
+    <div id="voice-panel" hidden>
+      <strong id="voice-status" role="status"></strong>
+      <button class="btn sm" id="voice-play" hidden>Play audio</button>
+      <button class="btn sm" id="voice-mute" disabled>Mute</button>
+      <button class="btn sm danger" id="voice-end">End chat</button>
+      <div id="voice-caption"></div>
+      <audio id="voice-audio" autoplay></audio>
+    </div>
   </header>
 
   <nav class="tabs">
@@ -201,7 +216,8 @@
             <button class="icon-btn" id="btn-assume-real" aria-pressed="false" title="Skip counterfeit checks for new scans and uploads">Assume real: OFF</button>
             <button class="icon-btn" id="btn-grid">Grid: 6</button>
             <button class="icon-btn" id="btn-torch" style="display:none">Light</button>
-            <button class="icon-btn on" id="btn-voice">Voice: ON</button>
+            <button class="icon-btn on" id="btn-voice" title="Read batch summaries aloud">Readout: ON</button>
+            <button class="icon-btn" id="voice-start" title="Send microphone audio and card details to OpenAI via Codex">Live Chat</button>
           </div>
         </div>
         <div class="camera-box">
@@ -310,6 +326,7 @@
     <button class="icon-btn flip-y" title="Mirror top and bottom">Flip V</button>
     <button class="icon-btn reset-frame" title="Restore 4:3 with no rotation or flips">Reset</button>
   </template>
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/voice.js?v=3"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

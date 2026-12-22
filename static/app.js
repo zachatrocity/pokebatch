@@ -107,7 +107,7 @@ function playChime(kind) {
 }
 
 function speak(text) {
-  if (!state.voiceOn || !("speechSynthesis" in window)) return;
+  if (liveVoice.active || !state.voiceOn || !("speechSynthesis" in window)) return;
   try {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -360,7 +360,7 @@ $("btn-grid").addEventListener("click", () => {
 $("btn-voice").addEventListener("click", () => {
   unlockAudio();
   state.voiceOn = !state.voiceOn;
-  $("btn-voice").textContent = state.voiceOn ? "Voice: ON" : "Voice: OFF";
+  $("btn-voice").textContent = state.voiceOn ? "Readout: ON" : "Readout: OFF";
   $("btn-voice").classList.toggle("on", state.voiceOn);
 });
 
@@ -540,6 +540,7 @@ async function uploadBatchBlob(blob, assumeReal) {
       playChime(data.flagged_count > 0 ? "warn" : "ok");
       speak(data.spoken_summary);
       renderLastBatch(data);
+      liveVoice.batch(data);
       if (state.activeTab === "catalog") loadCatalog();
       if (state.activeTab === "batches") loadBatches();
     } else {

@@ -1,5 +1,6 @@
 fastapi
 uvicorn
+websockets>=13
 httpx
 pillow
 python-multipart
