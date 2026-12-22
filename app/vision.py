@@ -227,6 +227,7 @@ async def _call_codex_cli(
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
+            env={key: value for key, value in os.environ.items() if key != "POKEBATCH_WORKER_TOKEN"},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -397,6 +398,9 @@ async def analyze_batch_image(
     *,
     assume_real: bool = False,
 ) -> dict[str, Any]:
+    if os.getenv("POKEBATCH_WORKER_URL"):
+        from app.bridge import analyze
+        return await analyze("scan", image_bytes, assume_real=assume_real)
     effort = os.environ.get("CODEX_REASONING_EFFORT", "low").strip()
     prompt = ASSUME_REAL_PROMPT if assume_real else BATCH_PROMPT
     return await _dispatch_vision(client, prompt, [("", image_bytes)], BATCH_JSON_SCHEMA, reasoning_effort=effort)
@@ -408,6 +412,11 @@ async def deep_inspect_card(
     back_bytes: bytes | None,
     card_context: dict[str, Any],
 ) -> dict[str, Any]:
+    if os.getenv("POKEBATCH_WORKER_URL"):
+        from app.bridge import analyze
+        fields = ("name", "official_name", "set_name", "official_set_name", "card_number",
+                  "official_number", "variant", "official_hp", "hp")
+        return await analyze("inspect", front_bytes, back_bytes, card={key: card_context.get(key) for key in fields})
     ctx_str = (
         f"Cataloged card context: {card_context.get('official_name') or card_context.get('name')} | "
         f"Set: {card_context.get('official_set_name') or card_context.get('set_name')} | "
