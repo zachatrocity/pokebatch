@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
         await app.state.http_client.aclose()
 
 
-app = FastAPI(title="PokéBatch", version="2.0.0-alpha.2", lifespan=lifespan)
+app = FastAPI(title="PokéBatch", version="2.0.0-alpha.3", lifespan=lifespan)
 app.include_router(voice_router)
 app.include_router(notes_router)
 

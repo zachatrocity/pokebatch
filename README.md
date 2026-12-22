@@ -6,9 +6,9 @@
 
 Scan 4–6 Pokémon cards at a time. Ask Live Chat to point out the best hit, spot duplicates, and help sort your next stack.
 
-[![PokéBatch highlights the top card and labels the trade, value, and binder piles](docs/screenshots/pokebatch-alpha.gif)](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.2/Pokebatch-launch.mp4)
+[![PokéBatch highlights the top card and labels the trade, value, and binder piles](docs/screenshots/pokebatch-alpha.gif)](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.3/Pokebatch-launch.mp4)
 
-[**Full demo with sound · 50s**](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.2/Pokebatch-launch.mp4) · [Vertical cut · 27s](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.2/Pokebatch-vertical.mp4) · [Try the alpha](#quick-start) · [Release notes](https://github.com/zachatrocity/pokebatch/releases/tag/v2.0.0-alpha.2)
+[**Full demo with sound · 50s**](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.3/Pokebatch-launch.mp4) · [Vertical cut · 27s](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.3/Pokebatch-vertical.mp4) · [Try the alpha](#quick-start) · [Release notes](https://github.com/zachatrocity/pokebatch/releases/tag/v2.0.0-alpha.3)
 
 *Recorded with the alpha UI and a real Live Chat response. Cards and prices are fictional.*
 
@@ -116,12 +116,12 @@ For trusted cards, toggle **Assume real** above the scanner. New scans and uploa
 ## Quick Start
 
 > [!IMPORTANT]
-> Test **v2.0.0-alpha.2** in a separate checkout with a fresh catalog and notebook. Keep your existing service running. The examples use separate ports for the alpha.
+> Test **v2.0.0-alpha.3** in a separate checkout with a fresh catalog and notebook. Keep your existing service running. The examples use separate ports for the alpha.
 
 ### 1. Install
 
 ```bash
-git clone --branch v2.0.0-alpha.2 https://github.com/zachatrocity/pokebatch.git pokebatch-alpha
+git clone --branch v2.0.0-alpha.3 https://github.com/zachatrocity/pokebatch.git pokebatch-alpha
 cd pokebatch-alpha
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt

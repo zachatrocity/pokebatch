@@ -375,7 +375,7 @@ class CodexCall:
                 return msg["result"]
 
     async def start(self, offer):
-        await self.request("initialize", clientInfo={"name": "pokebatch", "version": "2.0.0-alpha.2"}, capabilities={"experimentalApi": True})
+        await self.request("initialize", clientInfo={"name": "pokebatch", "version": "2.0.0-alpha.3"}, capabilities={"experimentalApi": True})
         account = await self.request("account/read")
         if (account.get("account") or {}).get("type") != "chatgpt":
             raise VoiceError("Sign in to Codex with ChatGPT on the PokéBatch host, not an API key.")
