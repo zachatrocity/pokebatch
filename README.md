@@ -152,6 +152,8 @@ Open **http://127.0.0.1:8796** in your browser.
 
 ### Mobile Camera over HTTPS (Tailscale)
 
+For a separate scanner host and Codex worker, see the [private home-lab deployment guide](deploy/homelab/README.md).
+
 Mobile browsers require HTTPS for webcam (`getUserMedia`) access. Expose PokéBatch privately on your tailnet with zero port forwarding:
 
 ```bash

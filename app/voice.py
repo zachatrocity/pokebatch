@@ -279,6 +279,21 @@ class CodexCall:
         self.pending = pending
         self.scanner_tasks = set()
 
+    async def collection_tool(self, name, **arguments):
+        if not self.ws.state.remote_collection:
+            tool = _latest_batch if name == "latest" else TOOLS[name]
+            return await asyncio.to_thread(tool, **arguments)
+        key = uuid.uuid4().hex
+        future = self.pending[key] = asyncio.get_running_loop().create_future()
+        try:
+            await self.ws.send_json({"type": "collection", "id": key, "name": name, "arguments": arguments})
+            ok, result = await asyncio.wait_for(future, 20)
+            if not ok:
+                raise ValueError(result)
+            return result
+        finally:
+            self.pending.pop(key, None)
+
     async def scanner_action(self, call_id, action, args):
         key = uuid.uuid4().hex
         future = self.pending[key] = asyncio.get_running_loop().create_future()
@@ -341,7 +356,7 @@ class CodexCall:
             else:
                 await self.ws.send_json({"type": "lookup", "tool": params["tool"]})
                 try:
-                    result = await asyncio.to_thread(tool, **params["arguments"])
+                    result = await self.collection_tool(name, **params["arguments"])
                 except ValueError as exc:
                     reply = {"errorMessage": str(exc)}
                 except (TypeError, OverflowError, OSError, sqlite3.Error):
@@ -409,7 +424,7 @@ class CodexCall:
             sandbox="read-only", approvalPolicy="never", modelProvider="openai",
         )
         self.thread_id = thread["thread"]["id"]
-        latest = await asyncio.to_thread(_latest_batch)
+        latest = await self.collection_tool("latest")
         await self.request(
             "thread/realtime/start", threadId=self.thread_id, version="v3", outputModality="audio",
             transport={"type": "webrtc", "sdp": offer}, includeStartupContext=False, prompt=VOICE_PROMPT,
@@ -459,6 +474,11 @@ async def voice(ws: WebSocket):
     if not owner_allowed(ws):
         await ws.close(code=1008)
         return
+    await voice_session(ws)
+
+
+async def voice_session(ws: WebSocket, remote_collection=False):
+    ws.state.remote_collection = remote_collection
     await ws.accept()
     if _voice_lock.locked():
         await ws.send_json({"type": "error", "message": "A voice chat is already open. End that call first."})
@@ -469,6 +489,10 @@ async def voice(ws: WebSocket):
             offer = await asyncio.wait_for(ws.receive_text(), 10)
             if len(offer) > 65536 or not offer.startswith("v=0") or "m=audio " not in offer:
                 raise VoiceError("Invalid audio offer")
+            if not remote_collection and os.getenv("POKEBATCH_WORKER_URL"):
+                from app.bridge import relay
+                await relay(ws, offer)
+                return
             pending = {}
             call = asyncio.create_task(_run_call(ws, offer, pending))
             reader = asyncio.create_task(_scanner_results(ws, pending))
