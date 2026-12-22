@@ -1,30 +1,43 @@
-# PokéBatch
+<div align="center">
 
-**2.0.0-alpha.1** · Test in a separate checkout with an empty catalog and notebook. Keep your existing service running. Use a different loopback port, such as `8796`, for this checkout. Don't symlink your production data or notes.
+# PokéBatch 2.0 · Alpha
 
-### Try the scanning session
+**Scan. Sort. Keep talking.**
 
-1. Start the camera and open Live Chat. Try “Scan this batch”, “Pause auto-scan” and “Resume auto-scan”. Pausing leaves pending scans running. “Undo” asks you to confirm the displayed batch number.
-2. Ask “What do you see right now?” to share a fresh, unsaved camera photo after approval. Questions about saved scans use the existing batch photos. Audio, requested images and scanner context are shared with Codex during a call.
-3. Ask “Highlight the most valuable card in this batch” or “Sort with a five dollar threshold”. Sorting labels appear on the displayed card tiles. Change the threshold or disable sorting in **Session**.
-4. Ask for a recap or select **Session → Recap**. This tab remembers up to 500 successful batches through reloads. Starting a new session clears the running tally only. The next scan after 500 starts a fresh tally.
+Scan 4–6 Pokémon cards at a time. Ask Live Chat to point out the best hit, spot duplicates, and help sort your next stack.
 
-Sorting sends uncertain matches, flagged cards and unpriced cards to review first. Cards meeting the threshold go to value. Below that, new printings go to binder and duplicates go to trade (bulk below $1). Matching uses the catalog ID, language, edition and finish in saved order. “Assume real” skips authenticity checks. Prices are estimates and duplicate matches are suggestions.
+[![PokéBatch highlights the top card and labels the trade, value, and binder piles](docs/screenshots/pokebatch-alpha.gif)](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.1/Pokebatch-launch.mp4)
 
-Capture numbers show submission order within this page load. Results appear as they finish. The chat groups nearby results and waits briefly for a conversational pause. Voice timing and recognition are best effort. Check the displayed batch before confirming any undo.
+[**Full demo with sound · 50s**](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.1/Pokebatch-launch.mp4) · [Vertical cut · 27s](https://github.com/zachatrocity/pokebatch/releases/download/v2.0.0-alpha.1/Pokebatch-vertical.mp4) · [Try the alpha](#quick-start) · [Release notes](https://github.com/zachatrocity/pokebatch/releases/tag/v2.0.0-alpha.1)
 
-> Scan 4–6 Pokémon TCG cards per frame with live TCGplayer/Cardmarket pricing, counterfeit spotting, spoken completion cues, and local SQLite cataloging.
+*Recorded with the alpha UI and a real Live Chat response. Cards and prices are fictional.*
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+</div>
 
-![PokéBatch Live Multi-Card Scanner](docs/screenshots/live-scanner.jpg)
+## Take it for a spin
 
----
+Start the camera, lay out your cards, and open **Live Chat**. You can keep swapping batches while the scanner works. Chat groups results that arrive close together and waits briefly for a pause before speaking.
 
-## Why PokéBatch?
+| Try saying | What happens |
+| --- | --- |
+| “Turn on auto-scan.” | The camera captures each new layout once your hands are clear. Say “Pause auto-scan” to stop new captures while pending scans finish. |
+| “Highlight the most valuable card.” | The matching tile lights up in the displayed batch. |
+| “Which ones do I already own?” | Check earlier copies by catalog ID, language, edition, and finish. Uncertain matches go to review. |
+| “Sort these with a five-dollar threshold.” | Colored labels show where each card goes. Change the cutoff or turn sorting off in **Session**. |
+| “What am I holding right now?” | Approve one fresh camera snapshot. It stays out of the catalog. |
+| “How did we do?” | Get a recap with the session total, top card, new printings, and duplicates. |
+| “Undo that batch.” | Confirm the displayed batch number before deletion. Capture numbers show submission order, but results can finish out of order. |
+
+<details>
+<summary><strong>How sorting and sessions work</strong></summary>
+
+**Review** comes first for flagged, unpriced, or uncertain cards. **Value** takes cards at or above your threshold. Below it, new printings go to **Binder** and duplicates go to **Trade**, or **Bulk** under $1. Prices are estimates. A matching printing could be a second copy or an accidental rescan.
+
+**Session → Recap** works without a call. This tab remembers up to 500 successful batches across reloads. The next batch starts a fresh tally. **New session** resets the tally and keeps your catalog intact.
+
+</details>
+
+## How the scanner works
 
 Scanning binders one card at a time on a phone app takes forever. **PokéBatch** turns any overhead webcam or phone camera into a hands-free **4–6 card batch station**:
 
@@ -58,8 +71,8 @@ Choose **Live Chat** and allow microphone access. Ask “What was the best hit i
 
 - Requires a voice-enabled ChatGPT login (`codex login`) on the host and a Codex CLI with realtime v3 (tested with 0.179.0). Uses Codex plan limits, not an OpenAI API key. One call at a time.
 - Ask “Is there glare on the top left card?” or “Look at batch 12 again. Did we miss a card?” Live Chat can inspect the full saved batch photo, not just individual crops. It uses the latest batch unless you specify another.
-- Microphone audio goes to OpenAI via WebRTC. Chat receives scan metadata automatically and can request saved batch photos, catalog lookups, and notes as needed. It does not stream your camera. Its only write tool edits the shared collection notebook.
-- By default use `http://127.0.0.1:8795` or `http://localhost:8795`. For Tailscale Serve, set `POKEBATCH_VOICE_ORIGIN` to the exact HTTPS origin including the port (no trailing slash) and `POKEBATCH_VOICE_USER` to the allowed Tailscale login in `.env`, then restart. Only use this behind Tailscale Serve with the app bound to loopback. The identity header must come from the trusted proxy.
+- Microphone audio goes to OpenAI via WebRTC. Chat receives scan metadata automatically and can request saved batch photos, catalog lookups, and notes as needed. Live Chat can control scanning, edit your shared notes, and request a single fresh photo with your approval. The camera feed stays in your browser. Undo requires confirmation.
+- By default use `http://127.0.0.1:8796` or `http://localhost:8796`. For Tailscale Serve, set `POKEBATCH_VOICE_ORIGIN` to the exact HTTPS origin including the port (no trailing slash) and `POKEBATCH_VOICE_USER` to the allowed Tailscale login in `.env`, then restart. Only use this behind Tailscale Serve with the app bound to loopback. The identity header must come from the trusted proxy.
 
 ### Collection notes
 
@@ -88,6 +101,9 @@ For trusted cards, toggle **Assume real** above the scanner. New scans and uploa
 
 ## Screenshots
 
+### Live Scanner
+![PokéBatch Live Multi-Card Scanner](docs/screenshots/live-scanner.jpg)
+
 ### Catalog & Value Tracking
 ![PokéBatch Catalog](docs/screenshots/catalog.jpg)
 
@@ -98,11 +114,14 @@ For trusted cards, toggle **Assume real** above the scanner. New scans and uploa
 
 ## Quick Start
 
+> [!IMPORTANT]
+> Test **v2.0.0-alpha.1** in a separate checkout with a fresh catalog and notebook. Keep your existing service running. The examples use separate ports for the alpha.
+
 ### 1. Install
 
 ```bash
-git clone https://github.com/zachatrocity/pokebatch.git
-cd pokebatch
+git clone --branch v2.0.0-alpha.1 https://github.com/zachatrocity/pokebatch.git pokebatch-alpha
+cd pokebatch-alpha
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
@@ -125,17 +144,17 @@ Optional: set `POKEMONTCG_API_KEY` ([free key](https://dev.pokemontcg.io/)) for 
 ### 3. Run
 
 ```bash
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8795
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8796
 ```
 
-Open **http://127.0.0.1:8795** in your browser.
+Open **http://127.0.0.1:8796** in your browser.
 
 ### Mobile Camera over HTTPS (Tailscale)
 
 Mobile browsers require HTTPS for webcam (`getUserMedia`) access. Expose PokéBatch privately on your tailnet with zero port forwarding:
 
 ```bash
-tailscale serve --bg --https=8447 http://127.0.0.1:8795
+tailscale serve --bg --https=8448 http://127.0.0.1:8796
 ```
 
 > **Security note:** PokéBatch has no built-in authentication and is designed to bind to `127.0.0.1` only (or stay behind a private Tailscale tailnet). Do not expose it directly to the public internet.
@@ -148,12 +167,18 @@ tailscale serve --bg --https=8447 http://127.0.0.1:8795
 pokebatch/
 ├── app/
 │   ├── main.py       # FastAPI routes, batch scan pipeline, CSV/Skanit endpoints
+│   ├── insights.py   # Printing matches, sorting rules and session totals
+│   ├── voice.py      # Codex Live signaling and tools
+│   ├── notes.py      # Shared Markdown notebook
 │   ├── vision.py     # Multi-provider vision adapter (CLI harnesses + REST APIs)
 │   ├── tcg_api.py    # Parallel pokemontcg.io + TCGdex pricing & special-char matching
 │   ├── db.py         # SQLite WAL schema, catalog queries, 6h price cache
 │   └── skanit.py     # Skanit JSON export & backup merge
 ├── static/
 │   ├── index.html    # Single-page dark-mode studio UI
+│   ├── companion.js  # Scanner actions and session UI
+│   ├── voice.js      # WebRTC audio and captions
+│   ├── notes.js      # Autosaving editor
 │   └── app.js        # Camera, auto-scan motion loop, voice cues, inspector & bulk actions
 ├── docs/screenshots/ # README screenshots
 ├── .env.example
