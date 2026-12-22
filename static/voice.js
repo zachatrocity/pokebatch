@@ -52,7 +52,7 @@ const liveVoice = (() => {
       c.official_number || c.card_number, c.variant, c.market_price,
       c.condition_estimate, c.worth_grading, c.user_auth_status || c.fake_risk,
     ]);
-    const text = `Batch ${batch.batch_id} (slot, name, set, number, finish, USD, condition, worth grading, authenticity): ` +
+    const text = `Batch ${batch.batch_id} (full photo available by batch ID; slot, name, set, number, finish, USD, condition, worth grading, authenticity): ` +
       JSON.stringify(cards) + `\nBatch complete: ${batch.card_count} cards, $${batch.total_value} total.`;
     const bytes = new TextEncoder().encode(text);
     const decoder = new TextDecoder();
@@ -80,7 +80,7 @@ const liveVoice = (() => {
       call.ready = true;
       mute.disabled = false;
       updateStatus(call);
-      caption.textContent = "Ask about a batch, search your collection, or update your notes.";
+      caption.textContent = "Ask about a batch photo, search your collection, or update your notes.";
       for (const batch of call.pending) sendBatch(call, batch);
       call.pending.length = 0;
     } else if (msg.type === "input_transcript.added" || msg.type === "output_transcript.added") {
@@ -108,7 +108,7 @@ const liveVoice = (() => {
     mute.textContent = "Mute";
     end.textContent = "End chat";
     status.textContent = "Starting chat…";
-    caption.textContent = "Allow your microphone. OpenAI receives audio, card details and any notes accessed during chat.";
+    caption.textContent = "OpenAI receives microphone audio, card details, and any batch photos or notes accessed during chat.";
     try {
       if (!navigator.mediaDevices || !window.RTCPeerConnection) throw new Error("Use HTTPS or localhost in a WebRTC browser.");
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -144,8 +144,12 @@ const liveVoice = (() => {
         if (msg.type === "error") stop(call, msg.message);
         if (msg.type === "lookup") {
           call.assistant.text = "";
-          caption.textContent = msg.tool === "read_notes" ? "Reading your notes…"
-            : msg.tool === "edit_notes" ? "Updating your notes…" : "Looking up cards in your catalog…";
+          caption.textContent = {
+            read_notes: "Reading your notes…",
+            edit_notes: "Updating your notes…",
+            inspect_batch_photo: "Inspecting the full batch photo…",
+            lookup_cards: "Looking up cards in your catalog…",
+          }[msg.tool];
         }
         if (msg.type === "notes_changed") {
           notesEditor.refresh();
