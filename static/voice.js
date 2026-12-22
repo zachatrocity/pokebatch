@@ -141,7 +141,7 @@ const liveVoice = (() => {
       call.ready = true;
       mute.disabled = false;
       updateStatus(call);
-      caption.textContent = "Ask about a batch photo, search your collection, or update your notes.";
+      caption.textContent = "Ask about a batch, search the web or your collection, or update your notes.";
       scheduleFlush(call);
     } else if (["input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped",
                 "output_audio_buffer.started", "output_audio_buffer.stopped", "output_audio_buffer.cleared"].includes(msg.type)) {
@@ -178,7 +178,7 @@ const liveVoice = (() => {
     mute.textContent = "Mute";
     end.textContent = "End chat";
     status.textContent = "Starting chat…";
-    caption.textContent = "OpenAI receives microphone audio, card details, and any batch photos or notes accessed during chat.";
+    caption.textContent = "OpenAI receives audio, card details, and requested photos or notes. Live Chat can take snapshots while the scanner camera is on.";
     try {
       if (!navigator.mediaDevices || !window.RTCPeerConnection) throw new Error("Use HTTPS or localhost in a WebRTC browser.");
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -222,6 +222,7 @@ const liveVoice = (() => {
             edit_notes: "Updating your notes…",
             inspect_batch_photo: "Inspecting the full batch photo…",
             lookup_cards: "Looking up cards in your catalog…",
+            web_search: "Searching the web…",
           }[msg.tool];
         }
         if (msg.type === "notes_changed") {

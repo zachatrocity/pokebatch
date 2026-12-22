@@ -24,7 +24,7 @@ Start the camera, lay out your cards, and open **Live Chat**. You can keep swapp
 | “Highlight the most valuable card.” | The matching tile lights up in the displayed batch. |
 | “Which ones do I already own?” | Check earlier copies by catalog ID, language, edition, and finish. Uncertain matches go to review. |
 | “Sort these with a five-dollar threshold.” | Colored labels show where each card goes. Change the cutoff or turn sorting off in **Session**. |
-| “What am I holding right now?” | Approve one fresh camera snapshot. It stays out of the catalog. |
+| “What am I holding right now?” | Chat takes one snapshot if the scanner camera is on. It stays out of the catalog. |
 | “How did we do?” | Get a recap with the session total, top card, new printings, and duplicates. |
 | “Undo that batch.” | Confirm the displayed batch number before deletion. Capture numbers show submission order, but results can finish out of order. |
 
@@ -71,7 +71,8 @@ Choose **Live Chat** and allow microphone access. Ask “What was the best hit i
 
 - Requires a voice-enabled ChatGPT login (`codex login`) on the host and a Codex CLI with realtime v3 (tested with 0.179.0). Uses Codex plan limits, not an OpenAI API key. One call at a time.
 - Ask “Is there glare on the top left card?” or “Look at batch 12 again. Did we miss a card?” Live Chat can inspect the full saved batch photo, not just individual crops. It uses the latest batch unless you specify another.
-- Microphone audio goes to OpenAI via WebRTC. Chat receives scan metadata automatically and can request saved batch photos, catalog lookups, and notes as needed. Live Chat can control scanning, edit your shared notes, and request a single fresh photo with your approval. The camera feed stays in your browser. Undo requires confirmation.
+- Live Chat can search the web through Codex without asking each time. Try “What have graded copies of this card sold for recently?” Chat is instructed to use public card details in searches, keep private notes and holdings out of queries, and name its sources. Web results don’t change saved catalog prices.
+- Microphone audio goes to OpenAI via WebRTC. Chat receives scan metadata automatically and can request saved batch photos, catalog lookups, and notes as needed. Live Chat can control scanning and edit your shared notes. When you ask for a live view, it sends one snapshot from the active scanner camera to OpenAI without another prompt. It cannot turn on the camera or stream video. Undo still requires confirmation.
 - By default use `http://127.0.0.1:8796` or `http://localhost:8796`. For Tailscale Serve, set `POKEBATCH_VOICE_ORIGIN` to the exact HTTPS origin including the port (no trailing slash) and `POKEBATCH_VOICE_USER` to the allowed Tailscale login in `.env`, then restart. Only use this behind Tailscale Serve with the app bound to loopback. The identity header must come from the trusted proxy.
 
 ### Collection notes

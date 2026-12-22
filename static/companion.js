@@ -97,10 +97,6 @@ window.scanCompanion = (() => {
 
   async function snapshot() {
     requireCamera();
-    if (!confirm("Share one fresh camera photo with Live Chat? This will not save a scan.")) {
-      throw new Error("Photo sharing declined.");
-    }
-    requireCamera();
     const blob = await captureRotatedVideoBlob($("cam"), 0.78);
     if (!blob || blob.size > 2500000) throw new Error("Snapshot unavailable or too large.");
     const reader = new FileReader();
