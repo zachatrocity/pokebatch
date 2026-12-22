@@ -94,7 +94,7 @@ async def health():
 
 
 @app.post("/api/scan-batch")
-async def scan_batch(image: UploadFile = File(...)):
+async def scan_batch(image: UploadFile = File(...), assume_real: bool = Form(False)):
     raw = await image.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Empty image upload")
@@ -111,7 +111,7 @@ async def scan_batch(image: UploadFile = File(...)):
 
     client: httpx.AsyncClient = app.state.http_client
     try:
-        ai_result = await analyze_batch_image(client, jpeg_bytes, "image/jpeg")
+        ai_result = await analyze_batch_image(client, jpeg_bytes, assume_real=assume_real)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Vision analysis failed: {e}")
 
@@ -159,10 +159,12 @@ async def scan_batch(image: UploadFile = File(...)):
         for idx, (c, ver, crop_web_path) in enumerate(zip(detected, verifications, crop_paths)):
 
             best = ver.get("best") or {}
-            ai_reasons = list(c.get("fake_reasons") or [])
-            db_flags = list(ver.get("db_fake_flags") or [])
-            all_reasons = ai_reasons + db_flags
-            merged_risk = _merge_fake_risk(c.get("fake_risk", "authentic"), ver.get("escalate_risk"))
+            if assume_real:
+                merged_risk = "assumed_real"
+                all_reasons = []
+            else:
+                merged_risk = _merge_fake_risk(c.get("fake_risk", "authentic"), ver.get("escalate_risk"))
+                all_reasons = (c.get("fake_reasons") or []) + (ver.get("db_fake_flags") or [])
 
             market_price = best.get("market_price")
             if market_price is not None:
@@ -445,6 +447,7 @@ async def card_deep_inspect(
             "UPDATE cards SET deep_inspect_json = ?, fake_risk = ? WHERE id = ?",
             (json.dumps(report), verdict, card_id),
         )
+        _refresh_batch_totals(conn, card.get("batch_id"))
         new_row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
         stats = get_stats(conn)
     return {"card": row_to_card(new_row), "report": report, "stats": stats}

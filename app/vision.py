@@ -22,7 +22,7 @@ def _get_vision_semaphore() -> asyncio.Semaphore:
         _VISION_SEMAPHORE = asyncio.Semaphore(limit)
     return _VISION_SEMAPHORE
 
-BATCH_PROMPT = """You are an expert Pokémon TCG grader, authenticator, and cataloger.
+_BATCH_IDENTIFICATION = """You are an expert Pokémon TCG grader and cataloger.
 You are inspecting a live overhead camera photo showing a batch of Pokémon cards (typically 4 to 6 cards laid out on a surface, though there may be 1 to 8, or 0 if the surface is empty).
 
 Do NOT run any shell commands or tools. Inspect the attached image directly and return ONLY the JSON response matching the schema.
@@ -46,15 +46,23 @@ For EACH card, carefully read and return:
 14. condition_notes: Brief note on centering, visible edge whitening, creases, scratches, or glare.
 15. worth_grading: Boolean — true only if the card appears to be a notable hit/vintage/chase card AND looks clean/well-centered enough to consider grading.
 16. grading_notes: Short reason if worth_grading is true (or "").
-17. fake_risk: Perform a strict counterfeit inspection! One of:
+"""
+_BATCH_AUTHENTICATION = """17. fake_risk: Perform a strict counterfeit inspection! One of:
     - "authentic": Fonts, borders, holo pattern, texture, HP, and layout look genuine.
     - "check_closely": Glare/blur prevents full verification, OR there is a minor visual anomaly worth checking in person.
     - "suspect_fake": Clear counterfeit tells (wrong font/kerning, missing accent on "Pokémon", missing fingerprint texture on Full Art/VMAX/VSTAR/SIR/Rainbow/Gold, flat vertical rainbow gloss across entire card, impossible HP, badly saturated/thick borders, malformed energy symbols or copyright footer).
 18. fake_reasons: Array of specific observations (empty array [] if authentic with no concerns).
-19. confidence: 0.0 to 1.0 confidence in your exact identification.
+"""
+_BATCH_ASSUME_REAL = """17. fake_risk: Skip counterfeit inspection. Return "assumed_real".
+18. fake_reasons: Return [].
+"""
+_BATCH_CONFIDENCE = """19. confidence: 0.0 to 1.0 confidence in your exact identification.
 
 If NO Pokémon cards are visible, return {"frame_notes": "No cards detected", "cards": []}.
 """
+
+BATCH_PROMPT = _BATCH_IDENTIFICATION + _BATCH_AUTHENTICATION + _BATCH_CONFIDENCE
+ASSUME_REAL_PROMPT = _BATCH_IDENTIFICATION + _BATCH_ASSUME_REAL + _BATCH_CONFIDENCE
 
 # Standard JSON Schema (compatible with codex --output-schema)
 BATCH_JSON_SCHEMA = {
@@ -101,6 +109,7 @@ BATCH_JSON_SCHEMA = {
 }
 
 DEEP_INSPECT_PROMPT = """You are a forensic Pokémon TCG authenticator and PSA/BGS pre-grader.
+Use exactly "authentic", "check_closely", or "suspect_fake" for verdict.
 Do NOT run any shell commands or tools. Inspect the attached close-up FRONT photo (and BACK photo if attached) directly and return ONLY JSON matching the schema.
 Inspect typography/font weight/kerning, "Pokémon" accent, holo foil pattern, surface texture (required on Full Art/VMAX/VSTAR/SIR/Rainbow/Gold), energy symbols, centering ratio, and back blue border contrast + Pokéball detail if provided.
 """
@@ -113,7 +122,7 @@ DEEP_INSPECT_JSON_SCHEMA = {
         "summary", "red_flags", "green_flags", "condition_flaws",
     ],
     "properties": {
-        "verdict": {"type": "string"},
+        "verdict": {"type": "string", "enum": ["authentic", "check_closely", "suspect_fake"]},
         "confidence": {"type": "number"},
         "estimated_psa_grade": {"type": "string"},
         "centering_front": {"type": "string"},
@@ -370,10 +379,12 @@ async def _dispatch_vision(
 async def analyze_batch_image(
     client: httpx.AsyncClient,
     image_bytes: bytes,
-    mime_type: str = "image/jpeg",
+    *,
+    assume_real: bool = False,
 ) -> dict[str, Any]:
     effort = os.environ.get("CODEX_REASONING_EFFORT", "low").strip()
-    return await _dispatch_vision(client, BATCH_PROMPT, [("", image_bytes)], BATCH_JSON_SCHEMA, reasoning_effort=effort)
+    prompt = ASSUME_REAL_PROMPT if assume_real else BATCH_PROMPT
+    return await _dispatch_vision(client, prompt, [("", image_bytes)], BATCH_JSON_SCHEMA, reasoning_effort=effort)
 
 
 async def deep_inspect_card(

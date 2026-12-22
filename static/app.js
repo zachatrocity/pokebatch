@@ -1,18 +1,21 @@
 const MAX_IN_FLIGHT = 3;
 
-function loadSavedRotation() {
-  try {
-    const v = Number(localStorage.getItem("pokebatch_rotation") || "0");
-    return [0, 90, 180, 270].includes(v) ? v : 0;
-  } catch (e) {
-    return 0;
-  }
-}
+const frameRatios = { "4:3": 4 / 3, "16:9": 16 / 9, "1:1": 1, "3:4": 3 / 4, "9:16": 9 / 16, full: null };
+const defaultFrame = { rotation: 0, ratio: "4:3", flipX: false, flipY: false };
+const frame = { ...defaultFrame };
+try {
+  const rotation = Number(localStorage.getItem("pokebatch_rotation"));
+  if ([0, 90, 180, 270].includes(rotation)) frame.rotation = rotation;
+  const ratio = localStorage.getItem("pokebatch_ratio");
+  if (Object.hasOwn(frameRatios, ratio)) frame.ratio = ratio;
+  frame.flipX = localStorage.getItem("pokebatch_flipX") === "true";
+  frame.flipY = localStorage.getItem("pokebatch_flipY") === "true";
+} catch {}
 
 const state = {
   stream: null,
-  facingMode: "environment",
-  rotation: loadSavedRotation(),
+  cameras: [],
+  startingCamera: false,
   torchOn: false,
   gridMode: 6,
   voiceOn: true,
@@ -138,7 +141,7 @@ function updateQueueUI() {
   }
   const scanBtn = $("btn-scan-now");
   if (scanBtn) {
-    scanBtn.disabled = !state.stream || state.capturing || state.inFlight >= MAX_IN_FLIGHT;
+    scanBtn.disabled = !state.stream || state.diStreamOwned || state.startingCamera || state.capturing || state.inFlight >= MAX_IN_FLIGHT;
     scanBtn.textContent = state.inFlight > 0
       ? "Scan Next Batch (" + state.inFlight + " processing)"
       : "Scan Batch Now";
@@ -150,116 +153,183 @@ function setStatus(phase, text) {
   $("status-text").textContent = text;
 }
 
-function applyRotationToVideo(vid, box) {
-  if (!vid || !box) return;
-  const deg = state.rotation % 360;
-  const sideways = deg === 90 || deg === 270;
-  vid.classList.toggle("rotated-sideways", sideways);
-  if (sideways) {
-    const bw = box.clientWidth || 640;
-    const bh = box.clientHeight || 480;
-    vid.style.width = bh + "px";
-    vid.style.height = bw + "px";
-  } else {
-    vid.style.width = "100%";
-    vid.style.height = "100%";
+// Rotate the sensor first. Fixed ratios then crop from the center, never stretch.
+function cameraSize(vid) {
+  let width = vid.videoWidth;
+  let height = vid.videoHeight;
+  if (frame.rotation % 180) [width, height] = [height, width];
+  const ratio = frameRatios[frame.ratio];
+  if (ratio) {
+    if (width > height * ratio) width = Math.round(height * ratio);
+    else height = Math.round(width / ratio);
   }
-  vid.style.transform = "translate(-50%, -50%) rotate(" + deg + "deg)";
+  return { width, height };
 }
 
-function applyCameraRotation() {
-  const vid = $("cam");
-  const box = vid ? vid.parentElement : null;
-  const btn = $("btn-rotate");
-  const deg = state.rotation % 360;
-
-  if (btn) {
-    btn.textContent = "↻ " + deg + "°";
-    btn.classList.toggle("on", deg !== 0);
+function updatePreview(vid) {
+  if (!vid.videoWidth) return;
+  const box = vid.parentElement;
+  const { width, height } = cameraSize(vid);
+  box.style.setProperty("--ratio", width / height);
+  box.classList.toggle("portrait", width < height);
+  vid.classList.toggle("sideways", frame.rotation % 180 !== 0);
+  vid.style.transform = `translate(-50%, -50%) scale(${frame.flipX ? -1 : 1}, ${frame.flipY ? -1 : 1}) rotate(${frame.rotation}deg)`;
+  if (vid.id === "cam") {
+    state.lastFrameData = null;
+    state.stableSince = 0;
+    // Reframing an already scanned batch isn't a card swap.
+    if (!state.hasSwappedSinceScan && vid.readyState >= 2) state.lastScannedRef = getMotionPixels();
   }
-  applyRotationToVideo(vid, box);
-
-  const diVid = $("di-cam");
-  const diBox = $("di-cam-box");
-  const diRotBtn = $("di-rotate");
-  if (diRotBtn) {
-    diRotBtn.textContent = "↻ " + deg + "°";
-    diRotBtn.classList.toggle("on", deg !== 0);
-  }
-  applyRotationToVideo(diVid, diBox);
 }
+
+function refreshFrame() {
+  for (const vid of document.querySelectorAll(".camera-box video")) {
+    const tools = vid.parentElement.nextElementSibling;
+    const rotate = tools.querySelector(".rotate");
+    rotate.textContent = `Rotate ${frame.rotation}°`;
+    rotate.classList.toggle("on", frame.rotation !== 0);
+    tools.querySelector(".frame-ratio").value = frame.ratio;
+    for (const [selector, on] of [[".flip-x", frame.flipX], [".flip-y", frame.flipY]]) {
+      const btn = tools.querySelector(selector);
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", on);
+    }
+    updatePreview(vid);
+  }
+}
+
+function changeFrame(changes) {
+  Object.assign(frame, changes);
+  try {
+    for (const [key, value] of Object.entries(changes)) {
+      localStorage.setItem("pokebatch_" + key, String(value));
+    }
+  } catch {}
+  refreshFrame();
+}
+
+function bindCameraControls(vid) {
+  const tools = vid.parentElement.nextElementSibling;
+  tools.append($("camera-controls").content.cloneNode(true));
+  tools.querySelector(".rotate").onclick = () => changeFrame({ rotation: (frame.rotation + 90) % 360 });
+  tools.querySelector(".frame-ratio").onchange = (e) => changeFrame({ ratio: e.target.value });
+  tools.querySelector(".flip-x").onclick = () => changeFrame({ flipX: !frame.flipX });
+  tools.querySelector(".flip-y").onclick = () => changeFrame({ flipY: !frame.flipY });
+  tools.querySelector(".reset-frame").onclick = () => changeFrame(defaultFrame);
+  tools.querySelector(".camera-source").onchange = (e) => startCamera(state.diStreamOwned, e.target.value);
+  vid.onresize = () => updatePreview(vid);
+}
+bindCameraControls($("cam"));
 
 async function captureRotatedVideoBlob(vid, quality = 0.9) {
   const cap = $("capture-canvas");
-  const vw = vid.videoWidth || 1920;
-  const vh = vid.videoHeight || 1080;
-  const rot = state.rotation % 360;
-  const swap = rot === 90 || rot === 270;
-  cap.width = swap ? vh : vw;
-  cap.height = swap ? vw : vh;
+  const { width, height } = cameraSize(vid);
+  cap.width = width;
+  cap.height = height;
   const ctx = cap.getContext("2d");
-  ctx.save();
-  ctx.translate(cap.width / 2, cap.height / 2);
-  ctx.rotate((rot * Math.PI) / 180);
-  ctx.drawImage(vid, -vw / 2, -vh / 2, vw, vh);
-  ctx.restore();
+  ctx.translate(width / 2, height / 2);
+  ctx.scale(frame.flipX ? -1 : 1, frame.flipY ? -1 : 1);
+  ctx.rotate(frame.rotation * Math.PI / 180);
+  ctx.drawImage(vid, -vid.videoWidth / 2, -vid.videoHeight / 2);
   return new Promise((res) => cap.toBlob(res, "image/jpeg", quality));
 }
 
-if (typeof ResizeObserver !== "undefined") {
-  const camBox = document.querySelector(".camera-box");
-  if (camBox) {
-    new ResizeObserver(() => applyCameraRotation()).observe(camBox);
+function updateCameraSources() {
+  const current = state.stream?.getVideoTracks()[0]?.getSettings().deviceId;
+  for (const select of document.querySelectorAll(".camera-source")) {
+    select.hidden = state.cameras.length < 2;
+    select.replaceChildren(...state.cameras.map((cam, i) =>
+      new Option(cam.label || `Camera ${i + 1}`, cam.deviceId, false, cam.deviceId === current)));
   }
 }
-applyCameraRotation();
 
-$("btn-rotate").addEventListener("click", () => {
-  state.rotation = (state.rotation + 90) % 360;
+async function listCameras() {
+  if (!state.stream?.active || !navigator.mediaDevices.enumerateDevices) return;
   try {
-    localStorage.setItem("pokebatch_rotation", String(state.rotation));
-  } catch (e) {}
-  state.lastFrameData = null;
-  state.stableSince = 0;
-  applyCameraRotation();
-  showToast("Camera rotated " + state.rotation + "°");
-});
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    state.cameras = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
+    updateCameraSources();
+  } catch {
+    showToast("Camera list unavailable", "err");
+  }
+}
+navigator.mediaDevices?.addEventListener("devicechange", listCameras);
 
-async function startCamera({ transient = false } = {}) {
+function setCameraLive(vid, live) {
+  const box = vid.parentElement;
+  box.classList.toggle("live", live);
+  box.nextElementSibling.hidden = !live;
+  $(vid.id + "-placeholder").classList.toggle("hidden", live);
+  if (!live) vid.srcObject = null;
+}
+
+async function attachCamera(vid, stream) {
+  vid.srcObject = stream;
+  try {
+    await vid.play();
+  } catch (err) {
+    if (vid.srcObject !== stream) return false; // Inspector closed during startup.
+    throw err;
+  }
+  setCameraLive(vid, true);
+  updateCameraSources();
+  refreshFrame();
+  return true;
+}
+
+async function startCamera(transient = false, deviceId = "") {
+  if (state.startingCamera) return;
   unlockAudio();
-  if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+  state.startingCamera = true;
+  const inspector = $("di-cam");
+  if (state.stream) {
+    state.stream.getTracks().forEach((t) => t.stop());
+    state.stream = null;
+  }
+  updateQueueUI();
+  state.torchOn = false;
+  $("btn-torch").classList.remove("on");
+  $("btn-torch").style.display = "none";
   try {
+    const source = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: "environment" } };
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: state.facingMode }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      video: { ...source, width: { ideal: 1920 }, height: { ideal: 1080 } },
       audio: false,
     });
+    if (transient && (!inspector.isConnected || !state.diCleanup)) {
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
     state.stream = stream;
     state.diStreamOwned = transient;
     if (!transient) {
-      const vid = $("cam");
-      vid.srcObject = stream;
-      await vid.play();
-      applyCameraRotation();
-      $("cam-placeholder").classList.add("hidden");
+      await attachCamera($("cam"), stream);
       $("btn-auto-toggle").disabled = false;
-      updateQueueUI();
       setStatus("ready", "Camera live — ready");
       const track = stream.getVideoTracks()[0];
-      const caps = track.getCapabilities ? track.getCapabilities() : {};
-      $("btn-torch").style.display = caps.torch ? "" : "none";
+      $("btn-torch").style.display = track.getCapabilities?.().torch ? "" : "none";
     }
-    return stream;
+    if (inspector?.isConnected && state.diCleanup && !await attachCamera(inspector, stream)) return false;
+    listCameras();
+    return true;
   } catch (err) {
-    alert("Could not start camera: " + err.message);
-    return null;
+    state.stream?.getTracks().forEach((t) => t.stop());
+    state.stream = null;
+    if (!transient) {
+      setCameraLive($("cam"), false);
+      $("btn-auto-toggle").disabled = true;
+      setStatus("ready", "Camera idle");
+    }
+    if (inspector) setCameraLive(inspector, false);
+    showToast("Could not start camera: " + err.message, "err");
+    return false;
+  } finally {
+    state.startingCamera = false;
+    updateQueueUI();
   }
 }
 
-$("btn-start-cam").addEventListener("click", startCamera);
-$("btn-flip").addEventListener("click", () => {
-  state.facingMode = state.facingMode === "environment" ? "user" : "environment";
-  if (state.stream) startCamera();
-});
+$("btn-start-cam").addEventListener("click", () => startCamera());
 $("btn-torch").addEventListener("click", async () => {
   if (!state.stream) return;
   const track = state.stream.getVideoTracks()[0];
@@ -294,12 +364,34 @@ $("btn-voice").addEventListener("click", () => {
   $("btn-voice").classList.toggle("on", state.voiceOn);
 });
 
+const assumeRealBtn = $("btn-assume-real");
+function setAssumeReal(enabled) {
+  assumeRealBtn.setAttribute("aria-pressed", enabled);
+  assumeRealBtn.classList.toggle("on", enabled);
+  assumeRealBtn.textContent = enabled ? "Assume real: ON" : "Assume real: OFF";
+}
+try {
+  setAssumeReal(localStorage.getItem("pokebatch_assume_real") === "true");
+} catch {}
+assumeRealBtn.addEventListener("click", () => {
+  const enabled = assumeRealBtn.getAttribute("aria-pressed") !== "true";
+  setAssumeReal(enabled);
+  try {
+    localStorage.setItem("pokebatch_assume_real", String(enabled));
+  } catch {}
+  showToast(enabled ? "New scans will skip counterfeit checks" : "Counterfeit checks enabled");
+});
+
 function getMotionPixels() {
   const vid = $("cam");
   if (!vid || vid.readyState < 2) return null;
   const mc = $("motion-canvas");
   const ctx = mc.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(vid, 0, 0, mc.width, mc.height);
+  // Motion is orientation-independent. Sample only the visible sensor rectangle.
+  const { width, height } = cameraSize(vid);
+  const w = frame.rotation % 180 ? height : width;
+  const h = frame.rotation % 180 ? width : height;
+  ctx.drawImage(vid, (vid.videoWidth - w) / 2, (vid.videoHeight - h) / 2, w, h, 0, 0, mc.width, mc.height);
   return ctx.getImageData(0, 0, mc.width, mc.height).data;
 }
 
@@ -315,7 +407,7 @@ function frameDiff(a, b) {
 }
 
 setInterval(() => {
-  if (!state.autoScan || !state.stream || state.capturing) return;
+  if (!state.autoScan || !state.stream || state.startingCamera || state.diStreamOwned || state.capturing) return;
   if ($("modal-backdrop").classList.contains("open")) return;
   if (state.inFlight >= MAX_IN_FLIGHT) {
     setStatus("scanning", "Processing " + state.inFlight + " batches — pause briefly...");
@@ -390,11 +482,12 @@ async function captureAndScan(refPixels) {
       state.hasSwappedSinceScan = false;
     }
 
+    const assumeReal = assumeRealBtn.getAttribute("aria-pressed");
     const blob = await captureRotatedVideoBlob(vid, 0.9);
     if (!blob) return;
 
     // Fire-and-forget into the parallel background pipeline
-    uploadBatchBlob(blob);
+    uploadBatchBlob(blob, assumeReal);
   } finally {
     state.capturing = false;
     updateQueueUI();
@@ -411,12 +504,12 @@ async function handleFileInput(ev) {
   ev.target.value = "";
   if (!f) return;
   unlockAudio();
-  uploadBatchBlob(f);
+  uploadBatchBlob(f, assumeRealBtn.getAttribute("aria-pressed"));
 }
 $("file-upload").addEventListener("change", handleFileInput);
 $("file-upload-2").addEventListener("change", handleFileInput);
 
-async function uploadBatchBlob(blob) {
+async function uploadBatchBlob(blob, assumeReal) {
   state.inFlight += 1;
   updateQueueUI();
   setStatus(
@@ -429,6 +522,7 @@ async function uploadBatchBlob(blob) {
   try {
     const fd = new FormData();
     fd.append("image", blob, "batch.jpg");
+    fd.append("assume_real", assumeReal);
     const resp = await fetch("/api/scan-batch", { method: "POST", body: fd });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || "Scan failed");
@@ -491,6 +585,7 @@ $("btn-undo-last").addEventListener("click", async () => {
 function effectiveAuth(c) {
   if (c.user_auth_status === "verified_real") return { code: "authentic", label: "Verified Real" };
   if (c.user_auth_status === "confirmed_fake") return { code: "suspect_fake", label: "Confirmed Fake" };
+  if (c.fake_risk === "assumed_real") return { code: "assumed_real", label: "Assumed Real" };
   if (c.fake_risk === "suspect_fake") return { code: "suspect_fake", label: "Suspect Fake" };
   if (c.fake_risk === "check_closely") return { code: "check_closely", label: "Check Closely" };
   return { code: "authentic", label: "Authentic" };
@@ -775,7 +870,9 @@ function openInspector(c, preserveScrollTop = 0) {
   const deep = c.deep_inspect;
   const reasonsHtml = (c.fake_reasons && c.fake_reasons.length)
     ? '<ul class="reason-list">' + c.fake_reasons.map((r) => "<li>" + escapeHtml(r) + "</li>").join("") + "</ul>"
-    : '<div style="font-size:13px;">No visual or database counterfeit tells detected in batch scan.</div>';
+    : c.fake_risk === "assumed_real"
+      ? '<div style="font-size:13px;">Batch counterfeit checks were skipped. Run Deep Inspect to check this card.</div>'
+      : deep ? "" : '<div style="font-size:13px;">No visual or database counterfeit tells detected in batch scan.</div>';
   const deepHtml = deep
     ? '<div style="margin-top:6px;padding-top:8px;border-top:1px solid var(--border);font-size:13px;"><div><b>Deep Verdict:</b> ' + escapeHtml(deep.verdict) + ' · <b>Est. Grade:</b> ' + escapeHtml(deep.estimated_psa_grade || "—") + ' · <b>Centering:</b> ' + escapeHtml(deep.centering_front || "—") + '</div><div style="margin-top:4px;">' + escapeHtml(deep.summary || "") + '</div>' + (deep.red_flags && deep.red_flags.length ? '<div style="color:#fca5a5;margin-top:4px;"><b>Red flags:</b> ' + escapeHtml(deep.red_flags.join("; ")) + '</div>' : "") + (deep.condition_flaws && deep.condition_flaws.length ? '<div style="color:#fcd34d;margin-top:4px;"><b>Condition flaws:</b> ' + escapeHtml(deep.condition_flaws.join("; ")) + '</div>' : "") + '</div>'
     : "";
@@ -814,9 +911,9 @@ function openInspector(c, preserveScrollTop = 0) {
     '<div class="compare-grid"><div class="compare-pane"><div class="compare-label">Your Scan (' + escapeHtml(c.slot_label || "crop") + ')</div>' + (c.crop_path ? '<img src="' + c.crop_path + '" />' : '<div style="padding:40px;color:var(--muted);font-size:12px;">No crop</div>') + '</div><div class="compare-pane"><div class="compare-label">Official Pokémon TCG Reference</div>' + (c.official_image_url ? '<img src="' + c.official_image_url + '" />' : '<div style="padding:40px;color:var(--muted);font-size:12px;">No official match</div>') + '</div></div>' +
     '<div class="box ' + boxCls + '"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;"><strong>Authenticity: ' + auth.label + '</strong><div style="display:flex;gap:6px;"><button class="btn sm success" id="m-mark-real">Mark Real</button><button class="btn sm danger" id="m-mark-fake">Mark Fake</button></div></div>' + reasonsHtml + '<div style="font-size:12px;color:var(--muted);">Printed HP: <b>' + escapeHtml(c.hp || "—") + '</b> vs Official HP: <b>' + escapeHtml(c.official_hp || "—") + '</b> · Condition: <b>' + escapeHtml(c.condition_estimate) + '</b> ' + (c.condition_notes ? "(" + escapeHtml(c.condition_notes) + ")" : "") + '</div></div>' +
     '<div class="box"><div style="font-weight:700;font-size:13px;">Deep Forensic Fake &amp; Grading Check (Front + Back)</div><div style="font-size:12px;color:var(--muted);">Hold the card close to your webcam to snap sharp Front &amp; Back close-ups for texture, font, blue-back contrast, and centering analysis.</div>' +
-    '<div id="di-cam-box" class="di-cam-box"><video id="di-cam" autoplay playsinline muted></video><div id="di-flash" class="shutter-flash"></div>' +
-    '<div class="di-cam-hud"><button class="icon-btn' + (state.rotation ? " on" : "") + '" id="di-rotate" title="Rotate camera 90°">↻ ' + state.rotation + '°</button><button class="icon-btn" id="di-flip">Flip</button></div>' +
+    '<div class="camera-box di-cam-box"><video id="di-cam" autoplay playsinline muted></video><div id="di-flash" class="shutter-flash"></div>' +
     '<div id="di-cam-placeholder" class="di-cam-placeholder"><div style="font-size:12px;color:var(--muted);">Start webcam to snap close-up Front &amp; Back photos</div><button class="btn sm primary" style="flex:0" id="di-start-cam">Start Camera</button></div></div>' +
+    '<div class="camera-tools" hidden></div>' +
     '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;"><button class="btn sm" id="di-snap-front">Snap Front</button><button class="btn sm" id="di-snap-back">Snap Back (optional)</button><button class="btn sm primary" style="flex:0" id="di-run" disabled>Run Deep Inspect</button></div>' +
     '<div id="di-snaps" class="di-snaps" style="display:none"><div id="di-front-slot" class="di-snap-slot"><div class="di-snap-head"><span>Front</span></div><span style="font-size:11px;color:var(--muted);">Not snapped</span></div><div id="di-back-slot" class="di-snap-slot"><div class="di-snap-head"><span>Back (optional)</span></div><span style="font-size:11px;color:var(--muted);">Not snapped</span></div></div>' +
     '<div id="di-status" style="font-size:12px;color:var(--muted);"></div>' + deepHtml + '</div>' +
@@ -940,44 +1037,18 @@ function openInspector(c, preserveScrollTop = 0) {
   let backBlob = null;
   let frontUrl = null;
   let backUrl = null;
-  let diRo = null;
-
   const diVid = $("di-cam");
-  const diBox = $("di-cam-box");
-  const diPh = $("di-cam-placeholder");
-
-  async function attachStreamToDi(stream) {
-    if (!stream || !diVid) return;
-    diVid.srcObject = stream;
-    try {
-      await diVid.play();
-    } catch (e) {}
-    diPh.classList.add("hidden");
-    applyCameraRotation();
-  }
+  bindCameraControls(diVid);
 
   async function ensureDiCamera() {
-    if (state.stream && state.stream.active) {
-      await attachStreamToDi(state.stream);
-      return true;
-    }
-    const stream = await startCamera({ transient: true });
-    if (!stream) return false;
-    await attachStreamToDi(stream);
-    return true;
+    if (!state.stream?.active) return startCamera(true);
+    return attachCamera(diVid, state.stream);
   }
 
-  if (typeof ResizeObserver !== "undefined" && diBox) {
-    diRo = new ResizeObserver(() => applyRotationToVideo(diVid, diBox));
-    diRo.observe(diBox);
-  }
-  if (state.stream && state.stream.active) {
-    attachStreamToDi(state.stream);
-  }
+  if (state.stream?.active) ensureDiCamera();
 
   state.diCleanup = () => {
-    if (diRo) diRo.disconnect();
-    if (diVid) diVid.srcObject = null;
+    diVid.srcObject = null;
     if (frontUrl) URL.revokeObjectURL(frontUrl);
     if (backUrl) URL.revokeObjectURL(backUrl);
   };
@@ -1068,21 +1139,6 @@ function openInspector(c, preserveScrollTop = 0) {
   }
 
   $("di-start-cam").addEventListener("click", ensureDiCamera);
-  $("di-rotate").addEventListener("click", () => {
-    state.rotation = (state.rotation + 90) % 360;
-    try {
-      localStorage.setItem("pokebatch_rotation", String(state.rotation));
-    } catch (e) {}
-    state.lastFrameData = null;
-    state.stableSince = 0;
-    applyCameraRotation();
-    showToast("Camera rotated " + state.rotation + "°");
-  });
-  $("di-flip").addEventListener("click", async () => {
-    state.facingMode = state.facingMode === "environment" ? "user" : "environment";
-    const stream = await startCamera({ transient: state.diStreamOwned || !state.stream });
-    if (stream) await attachStreamToDi(stream);
-  });
   $("di-snap-front").addEventListener("click", () => snapDiSide("front"));
   $("di-snap-back").addEventListener("click", () => snapDiSide("back"));
 

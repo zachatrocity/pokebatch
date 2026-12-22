@@ -33,7 +33,9 @@ flowchart LR
 ## Features
 
 ### Hands-Free Batch Camera Studio
-- **2×3 (6-card) & 2×2 (4-card) live overlays** with 90° camera rotation (`0° / 90° / 180° / 270°`), camera flip, torch toggle, and photo upload fallback.
+- **Frame the shot.** Start the camera and choose **4:3 landscape** or **16:9 wide** to keep the frame horizontal while rotating in 90° steps. Fixed ratios crop the center without stretching. **Full frame** keeps every edge and turns portrait with the camera. Square and portrait ratios are also available.
+- **Adjust the camera.** **Flip H** mirrors left/right and **Flip V** mirrors top/bottom. Use the camera picker to switch devices when more than one is available. The scanner and close-up inspector share your saved framing. **Reset** restores 4:3 with no flips or rotation.
+- **Grid guides** for four or six cards, optional torch, and photo upload.
 - **Swap-and-settle Auto-Scan** detects when you swap cards, waits for the frame to stabilize, and triggers automatically.
 - **Spoken completion cues** announce batch totals, high-value hits, counterfeit warnings, and when to swap the next batch via Web Speech + audio chimes.
 
@@ -43,6 +45,8 @@ flowchart LR
 - Handles special-character card names (`Team Rocket's Wobbuffet`, `Misty's Lapras`, `Farfetch'd`, `Pikachu & Zekrom-GX`, `Flabébé`, `Nidoran♀`, promo/gallery numbers) and routes non-English cards (e.g. Japanese) to language-specific TCGdex endpoints.
 
 ### Dual-Layer Counterfeit Spotting & Webcam Deep Inspect
+For trusted cards, toggle **Assume real** above the scanner. New scans and uploads still get matched and priced, but skip counterfeit warnings and show **Assumed Real** instead of **Verified Real**. This browser remembers your choice. You can still run Deep Inspect or mark an individual card real or fake.
+
 - **Pass 1 — Batch Visual Forensics:** Flags typography/kerning errors, missing `é` accents, missing texture on Full Art / VMAX / VSTAR / SIR, vertical rainbow sheen, border issues, and energy symbol anomalies.
 - **Pass 2 — Database Cross-Check:** Automatically flags HP mismatches and unmatched collector numbers against official card records.
 - **Pass 3 — Inline Webcam Deep Forensic Check:** Open any card in the Inspector to snap close-up **Front & Back** photos straight from your webcam for texture, font, blue-back contrast, and PSA centering/grade analysis (Auto-Scan pauses automatically while inspecting).
