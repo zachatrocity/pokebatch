@@ -32,13 +32,18 @@ window.scanCompanion = (() => {
     }
   }
 
-  async function refresh() {
+  function sortThreshold() {
+    const amount = price.valueAsNumber;
+    return Number.isFinite(amount) && price.validity.valid ? amount : 5;
+  }
+
+  async function refresh(threshold = sortThreshold()) {
     const request = ++revision;
     const batchId = state.lastBatchId;
     const response = await fetch("/api/session/insights", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ batch_ids: batches, threshold: price.valueAsNumber, detail_batch: batchId }),
+      body: JSON.stringify({ batch_ids: batches, threshold, detail_batch: batchId }),
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) throw new Error("Session details unavailable");
@@ -124,8 +129,8 @@ window.scanCompanion = (() => {
       case "status":
         return JSON.stringify({ camera: Boolean(state.stream?.active), auto: state.autoScan,
           processing: state.inFlight, capturing: state.capturing, displayed_batch: state.lastBatchId,
-          displayed_cards: state.lastBatch?.cards.map(card => [card.id, card.slot_label, card.name]),
-          sorting: sort.checked, threshold: price.valueAsNumber, tab: state.activeTab });
+          displayed_cards: state.lastBatch?.cards.map(card => [card.id, card.slot_label, card.official_name || card.name]),
+          sorting: sort.checked, threshold: sortThreshold(), tab: state.activeTab });
       case "capture":
         requireCamera();
         if (!await captureAndScan(null)) throw new Error("Scanner is busy or capture failed.");
@@ -133,11 +138,7 @@ window.scanCompanion = (() => {
       case "pause":
       case "resume":
         if (name === "resume") requireCamera();
-        if (state.autoScan !== (name === "resume")) {
-          const swapped = state.hasSwappedSinceScan;
-          $("btn-auto-toggle").click();
-          state.hasSwappedSinceScan = swapped;
-        }
+        setAutoScan(name === "resume");
         return state.autoScan ? "Auto-scan on" : "Auto-scan off";
       case "undo":
         if (state.inFlight || state.capturing) throw new Error("Wait for pending scans to finish before undo.");
@@ -151,13 +152,14 @@ window.scanCompanion = (() => {
             if (!Number.isFinite(args.threshold) || args.threshold < 0 || args.threshold > 1000000) {
               throw new Error("Invalid value threshold.");
             }
-            price.value = args.threshold;
+            price.value = args.threshold.toFixed(2);
           }
           sort.checked = true;
         }
         panel.open = true;
-        const { cards, ...summary } = await refresh();
-        return JSON.stringify(name === "sort" ? { threshold: price.valueAsNumber, cards } : summary);
+        const threshold = sortThreshold();
+        const { cards, ...summary } = await refresh(threshold);
+        return JSON.stringify(name === "sort" ? { threshold, cards } : summary);
       }
       default: throw new Error("Unknown scanner command.");
     }
@@ -175,7 +177,7 @@ window.scanCompanion = (() => {
   };
   sort.onchange = decorate;
   price.onchange = () => {
-    if (!price.value || !price.validity.valid) price.value = 5;
+    price.value = sortThreshold();
     update();
   };
   if (batches.length) update();

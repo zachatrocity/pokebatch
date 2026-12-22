@@ -21,7 +21,7 @@ def _finish(value, edition):
             break
     return {
         "normal": "normal", "nonholo": "normal",
-        "holo": "holofoil", "holofoil": "holofoil",
+        "holo": "holofoil", "holofoil": "holofoil", "fullart": "holofoil",
         "reverseholo": "reverseholofoil", "reverseholofoil": "reverseholofoil",
     }.get(variant)
 

@@ -318,6 +318,7 @@ async function startCamera(transient = false, deviceId = "") {
   } catch (err) {
     state.stream?.getTracks().forEach((t) => t.stop());
     state.stream = null;
+    setAutoScan(false);
     if (!transient) {
       setCameraLive($("cam"), false);
       $("btn-auto-toggle").disabled = true;
@@ -453,19 +454,24 @@ setInterval(() => {
 
 $("btn-auto-toggle").addEventListener("click", () => {
   unlockAudio();
-  state.autoScan = !state.autoScan;
+  if (!state.autoScan) state.hasSwappedSinceScan = true;
+  setAutoScan(!state.autoScan);
+});
+
+function setAutoScan(enabled) {
+  if (state.autoScan === enabled) return;
+  state.autoScan = enabled;
   const btn = $("btn-auto-toggle");
   btn.textContent = state.autoScan ? "Auto-Scan: ON" : "Auto-Scan: OFF";
   btn.classList.toggle("success", state.autoScan);
   if (state.autoScan) {
-    state.hasSwappedSinceScan = true;
     state.stableSince = 0;
     setStatus("ready", "Auto-Scan ON — lay 4–6 cards");
     speak("Auto scan enabled. Lay down 4 to 6 cards.");
   } else {
     setStatus("ready", "Manual mode — tap Scan Batch Now");
   }
-});
+}
 
 async function captureAndScan(refPixels) {
   if (state.capturing || !state.stream || state.inFlight >= MAX_IN_FLIGHT) return;
@@ -598,12 +604,14 @@ function clearBatch(target) {
   if (state.lastBatchId === target) {
     state.lastBatchId = null;
     state.lastBatch = null;
-    if (state.autoScan) $("btn-auto-toggle").click();
+    setAutoScan(false);
     $("last-batch-section").style.display = "none";
     $("spoken-banner").style.display = "none";
     setStatus("ready", "Batch undone — auto-scan off");
   }
   scanCompanion.removed(target);
+  if (state.activeTab === "catalog") loadCatalog();
+  if (state.activeTab === "batches") loadBatches();
 }
 
 function effectiveAuth(c) {
@@ -845,7 +853,6 @@ async function loadBatches() {
         const res = await resp.json();
         updateHeaderStats(res.stats);
         clearBatch(Number(btn.dataset.delBatch));
-        loadBatches();
         showToast("Batch deleted");
       }
     });
