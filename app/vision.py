@@ -23,11 +23,12 @@ def _get_vision_semaphore() -> asyncio.Semaphore:
     return _VISION_SEMAPHORE
 
 PRINTING_CHECK = (
-    "For every card you inspect, check for special editions, promos, collection exclusives and reprints, "
-    "including Build-A-Bear, McDonald's, movie promos and Halloween Trick or Trade (Trick-or-Treat) cards. "
-    "Check the artwork and borders for stamps or logos (including a pumpkin), then compare the set symbol, "
-    "collector number, copyright year and foil pattern. Reprints can share artwork and numbering with "
-    "the original. Only identify a specific release when visible evidence supports it. "
+    "After identifying each card, make a second visual pass for special editions, promos, collection "
+    "exclusives and reprints, even when the artwork and collector number match a familiar printing. "
+    "Inspect the artwork, corners, borders and fine print for small stamps, logos, overprints or edition marks. "
+    "Cross-check the set symbol, numbering, copyright line and foil pattern. Describe any unfamiliar mark "
+    "and its location even if you cannot identify the release. If glare or blur obscures a distinguishing "
+    "detail, flag the uncertainty instead of assuming the standard printing. "
 )
 
 _BATCH_IDENTIFICATION = """You are an expert Pokémon TCG grader and cataloger.
