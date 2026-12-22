@@ -22,6 +22,8 @@ const state = {
   autoScan: false,
   capturing: false,
   inFlight: 0,
+  captureSeq: 0,
+  undoPending: false,
   lastFrameData: null,
   lastScannedRef: null,
   stableSince: 0,
@@ -489,6 +491,7 @@ async function captureAndScan(refPixels) {
 
     // Fire-and-forget into the parallel background pipeline
     uploadBatchBlob(blob, assumeReal);
+    return true;
   } finally {
     state.capturing = false;
     updateQueueUI();
@@ -511,6 +514,7 @@ $("file-upload").addEventListener("change", handleFileInput);
 $("file-upload-2").addEventListener("change", handleFileInput);
 
 async function uploadBatchBlob(blob, assumeReal) {
+  const captureSeq = ++state.captureSeq;
   state.inFlight += 1;
   updateQueueUI();
   setStatus(
@@ -534,6 +538,7 @@ async function uploadBatchBlob(blob, assumeReal) {
     $("spoken-text").textContent = data.spoken_summary || "Scan complete.";
 
     if (data.card_count > 0) {
+      data.capture_seq = captureSeq;
       state.lastBatchId = data.batch_id;
       state.lastBatch = data;
       $("btn-undo-last").style.display = "";
@@ -541,7 +546,7 @@ async function uploadBatchBlob(blob, assumeReal) {
       playChime(data.flagged_count > 0 ? "warn" : "ok");
       speak(data.spoken_summary);
       renderLastBatch(data);
-      liveVoice.batch(data);
+      scanCompanion.saved(data);
       if (state.activeTab === "catalog") loadCatalog();
       if (state.activeTab === "batches") loadBatches();
     } else {
@@ -550,9 +555,11 @@ async function uploadBatchBlob(blob, assumeReal) {
       banner.className = "spoken-banner warn";
       playChime("warn");
       speak(data.spoken_summary || "No cards detected.");
+      liveVoice.context("Capture " + captureSeq + ": no cards detected.");
     }
   } catch (err) {
     showToast("Scan failed: " + err.message, "err");
+    liveVoice.context("Capture " + captureSeq + " failed. Check the scanner.");
   } finally {
     state.inFlight = Math.max(0, state.inFlight - 1);
     updateQueueUI();
@@ -568,21 +575,36 @@ async function uploadBatchBlob(blob, assumeReal) {
   }
 }
 
-$("btn-undo-last").addEventListener("click", async () => {
-  if (!state.lastBatchId || !confirm("Undo the last scanned batch and delete its cards?")) return;
-  const r = await fetch("/api/batches/" + state.lastBatchId, { method: "DELETE" });
-  if (r.ok) {
-    const d = await r.json();
-    updateHeaderStats(d.stats);
+$("btn-undo-last").addEventListener("click", () => undoLast().catch(error => showToast(error.message, "err")));
+
+async function undoLast() {
+  const target = state.lastBatchId;
+  if (!target || state.undoPending) throw new Error("No batch available to undo.");
+  if (!confirm("Undo displayed batch #" + target + " and delete its cards?")) return "Cancelled. Nothing deleted.";
+  state.undoPending = true;
+  try {
+    const response = await fetch("/api/batches/" + target, { method: "DELETE" });
+    if (!response.ok) throw new Error("Could not undo batch #" + target);
+    updateHeaderStats((await response.json()).stats);
+    clearBatch(target);
+    showToast("Batch #" + target + " undone");
+    return "Deleted batch #" + target;
+  } finally {
+    state.undoPending = false;
+  }
+}
+
+function clearBatch(target) {
+  if (state.lastBatchId === target) {
     state.lastBatchId = null;
     state.lastBatch = null;
-    state.hasSwappedSinceScan = true;
+    if (state.autoScan) $("btn-auto-toggle").click();
     $("last-batch-section").style.display = "none";
     $("spoken-banner").style.display = "none";
-    setStatus("ready", "Last batch undone — ready");
-    showToast("Last batch undone");
+    setStatus("ready", "Batch undone — auto-scan off");
   }
-});
+  scanCompanion.removed(target);
+}
 
 function effectiveAuth(c) {
   if (c.user_auth_status === "verified_real") return { code: "authentic", label: "Verified Real" };
@@ -629,7 +651,7 @@ function renderLastBatch(data) {
   data.card_count = data.cards.length;
 
   $("last-batch-section").style.display = "";
-  $("last-batch-title").textContent = "Batch #" + data.batch_id + " (" + data.card_count + " cards)";
+  $("last-batch-title").textContent = "Capture " + data.capture_seq + " · Batch #" + data.batch_id + " (" + data.card_count + " cards)";
   $("last-batch-total").textContent = "$" + Number(data.total_value || 0).toFixed(2);
   const grid = $("last-batch-grid");
   grid.innerHTML = data.cards.map((c) => cardTileHTML(c)).join("");
@@ -640,6 +662,7 @@ function renderLastBatch(data) {
 }
 
 function syncCardAcrossViews(updatedCard, deletedId = null) {
+  scanCompanion.refresh();
   if (deletedId != null) {
     state.selectedCardIds.delete(deletedId);
   }
@@ -759,6 +782,7 @@ $("btn-bulk-delete").addEventListener("click", async () => {
     if (!r.ok) throw new Error(d.detail || "Bulk delete failed");
     updateHeaderStats(d.stats);
     const idSet = new Set(ids);
+    scanCompanion.refresh();
     if (state.lastBatch && Array.isArray(state.lastBatch.cards)) {
       state.lastBatch.cards = state.lastBatch.cards.filter((x) => !idSet.has(x.id));
       renderLastBatch(state.lastBatch);
@@ -820,6 +844,7 @@ async function loadBatches() {
       if (resp.ok) {
         const res = await resp.json();
         updateHeaderStats(res.stats);
+        clearBatch(Number(btn.dataset.delBatch));
         loadBatches();
         showToast("Batch deleted");
       }

@@ -1,0 +1,19 @@
+#scan-session {
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 13px;
+}
+#scan-session summary { cursor: pointer; font-weight: 600; }
+#session-summary, #session-detail { color: var(--muted); font-weight: 400; }
+#scan-session .controls-row { margin: 10px 0; align-items: center; flex-wrap: wrap; }
+#sort-price { width: 76px; background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 6px; border-radius: 6px; }
+.card-tile[data-pile] { border-color: var(--pile); }
+[data-pile="binder"] { --pile: var(--green); }
+[data-pile="trade"] { --pile: var(--accent2); }
+[data-pile="review"] { --pile: var(--red); }
+[data-pile="value"] { --pile: var(--amber); }
+[data-pile="bulk"] { --pile: var(--muted); }
+.pile-label { color: var(--pile, var(--muted)); font-size: 12px; margin-top: 5px; font-weight: 600; }
+.card-tile.pointed { outline: 3px solid var(--text); outline-offset: 2px; box-shadow: 0 0 20px var(--accent); }

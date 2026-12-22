@@ -1,5 +1,18 @@
 # PokéBatch
 
+**2.0.0-alpha.1** · Test in a separate checkout with an empty catalog and notebook. Keep your existing service running. Use a different loopback port, such as `8796`, for this checkout. Don't symlink your production data or notes.
+
+### Try the scanning session
+
+1. Start the camera and open Live Chat. Try “Scan this batch”, “Pause auto-scan” and “Resume auto-scan”. Pausing leaves pending scans running. “Undo” asks you to confirm the displayed batch number.
+2. Ask “What do you see right now?” to share a fresh, unsaved camera photo after approval. Questions about saved scans use the existing batch photos. Audio, requested images and scanner context are shared with Codex during a call.
+3. Ask “Highlight the most valuable card in this batch” or “Sort with a five dollar threshold”. Sorting labels appear on the displayed card tiles. Change the threshold or disable sorting in **Session**.
+4. Ask for a recap or select **Session → Recap**. This tab remembers up to 500 successful batches through reloads. Starting a new session clears the running tally only. The next scan after 500 starts a fresh tally.
+
+Sorting sends uncertain matches, flagged cards and unpriced cards to review first. Cards meeting the threshold go to value. Below that, new printings go to binder and duplicates go to trade (bulk below $1). Matching uses the catalog ID, language, edition and finish in saved order. “Assume real” skips authenticity checks. Prices are estimates and duplicate matches are suggestions.
+
+Capture numbers show submission order within this page load. Results appear as they finish. The chat groups nearby results and waits briefly for a conversational pause. Voice timing and recognition are best effort. Check the displayed batch before confirming any undo.
+
 > Scan 4–6 Pokémon TCG cards per frame with live TCGplayer/Cardmarket pricing, counterfeit spotting, spoken completion cues, and local SQLite cataloging.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)

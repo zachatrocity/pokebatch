@@ -13,9 +13,10 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, PositiveInt
 
 from app.db import BASE_DIR, DATA_DIR, get_conn, get_stats, init_db, row_to_card, utc_now
+from app.insights import session_insights
 from app.notes import router as notes_router
 from app.skanit import build_skanit_export
 from app.tcg_api import lookup_and_verify_batch, search_cards_manual
@@ -38,7 +39,7 @@ async def lifespan(app: FastAPI):
         await app.state.http_client.aclose()
 
 
-app = FastAPI(title="PokéBatch", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="PokéBatch", version="2.0.0-alpha.1", lifespan=lifespan)
 app.include_router(voice_router)
 app.include_router(notes_router)
 
@@ -277,6 +278,22 @@ async def scan_batch(image: UploadFile = File(...), assume_real: bool = Form(Fal
         "spoken_summary": spoken_summary,
         "stats": stats,
     }
+
+
+class SessionQuery(BaseModel):
+    batch_ids: list[PositiveInt] = Field(max_length=500)
+    threshold: float = Field(default=5, ge=0, le=1000000)
+    detail_batch: PositiveInt | None = None
+
+
+@app.post("/api/session/insights")
+def get_session_insights(query: SessionQuery):
+    if any(batch_id >= 2**63 for batch_id in query.batch_ids):
+        raise HTTPException(status_code=422, detail="Invalid batch ID")
+    with get_conn() as conn:
+        result = session_insights(conn, list(dict.fromkeys(query.batch_ids)), query.threshold)
+    result["cards"] = [card for card in result["cards"] if card["batch_id"] == query.detail_batch]
+    return result
 
 
 @app.get("/api/cards")
