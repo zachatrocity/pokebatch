@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>PokéBatch — Live Multi-Card Scanner</title>
+  <title>PokéBatch 2.0 Alpha — Live Multi-Card Scanner</title>
   <style>
     :root {
       --bg: #0b0e14;
@@ -188,10 +188,11 @@
     .batch-item { display: flex; gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px; align-items: center; }
     .batch-item img { width: 92px; height: 68px; object-fit: cover; border-radius: 8px; background: #000; }
   </style>
+  <link rel="stylesheet" href="/static/companion.css?v=1">
 </head>
 <body>
   <header>
-    <div class="brand"><span class="brand-dot"></span> PokéBatch</div>
+    <div class="brand"><span class="brand-dot"></span> PokéBatch <small style="color:var(--amber)">2α</small></div>
     <div class="header-stats">
       <span class="stat-pill queue" id="hdr-queue" style="display:none">0 scanning</span>
       <span class="stat-pill" id="hdr-count">0 cards</span>
@@ -264,6 +265,16 @@
           </label>
         </div>
 
+        <details id="scan-session">
+          <summary>Session · <span id="session-summary">Ready for your first batch</span></summary>
+          <div class="controls-row">
+            <button class="btn sm" id="session-recap">Recap</button>
+            <button class="btn sm" id="new-session">New session</button>
+            <label><input type="checkbox" id="sort-active"> Sort cards</label>
+            <label>Value pile ≥ $<input id="sort-price" type="number" min="0" max="1000000" step="0.01" value="5"></label>
+          </div>
+          <div id="session-detail" aria-live="polite"></div>
+        </details>
         <div id="spoken-banner" class="spoken-banner" style="display:none">
           <div id="spoken-text"></div>
           <button class="btn danger sm" id="btn-undo-last" style="display:none">Undo Batch</button>
@@ -360,7 +371,8 @@
     <button class="icon-btn reset-frame" title="Restore 4:3 with no rotation or flips">Reset</button>
   </template>
   <script src="/static/notes.js?v=1"></script>
-  <script src="/static/voice.js?v=5"></script>
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/voice.js?v=6"></script>
+  <script src="/static/app.js?v=11"></script>
+  <script src="/static/companion.js?v=2"></script>
 </body>
 </html>

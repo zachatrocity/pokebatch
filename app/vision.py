@@ -22,12 +22,25 @@ def _get_vision_semaphore() -> asyncio.Semaphore:
         _VISION_SEMAPHORE = asyncio.Semaphore(limit)
     return _VISION_SEMAPHORE
 
+PRINTING_CHECK = (
+    "After identifying each card, make a second visual pass for special editions, promos, collection "
+    "exclusives and reprints, even when the artwork and collector number match a familiar printing. "
+    "Inspect the artwork, corners, borders and fine print for small stamps, logos, overprints or edition marks. "
+    "Cross-check the set symbol, numbering, copyright line and foil pattern. Describe any unfamiliar mark "
+    "and its location even if you cannot identify the release. If glare or blur obscures a distinguishing "
+    "detail, flag the uncertainty instead of assuming the standard printing. "
+)
+
 _BATCH_IDENTIFICATION = """You are an expert Pokémon TCG grader and cataloger.
 You are inspecting a live overhead camera photo showing a batch of Pokémon cards (typically 4 to 6 cards laid out on a surface, though there may be 1 to 8, or 0 if the surface is empty).
 
 Do NOT run any shell commands or tools. Inspect the attached image directly and return ONLY the JSON response matching the schema.
 
 Identify EVERY distinct Pokémon card visible in the image, ordered left-to-right, top-to-bottom.
+
+""" + PRINTING_CHECK + """
+Use the matching release's set name when identifiable. Preserve the printed name and number.
+Note distinguishing marks by slot in frame_notes. If the exact printing is ambiguous, lower confidence and explain what is unclear.
 
 For EACH card, carefully read and return:
 1. slot_label: Position in frame (e.g. "top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right", or "center").
@@ -109,6 +122,8 @@ BATCH_JSON_SCHEMA = {
 }
 
 DEEP_INSPECT_PROMPT = """You are a forensic Pokémon TCG authenticator and PSA/BGS pre-grader.
+""" + PRINTING_CHECK + """
+Mention relevant printing differences or uncertainty in the summary. A difference from the cataloged printing alone is not evidence of a counterfeit.
 Use exactly "authentic", "check_closely", or "suspect_fake" for verdict.
 Do NOT run any shell commands or tools. Inspect the attached close-up FRONT photo (and BACK photo if attached) directly and return ONLY JSON matching the schema.
 Inspect typography/font weight/kerning, "Pokémon" accent, holo foil pattern, surface texture (required on Full Art/VMAX/VSTAR/SIR/Rainbow/Gold), energy symbols, centering ratio, and back blue border contrast + Pokéball detail if provided.
