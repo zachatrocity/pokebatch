@@ -1,0 +1,27 @@
+services:
+  scanner:
+    build: ./build
+    restart: unless-stopped
+    environment:
+      POKEBATCH_WORKER_URL: ${POKEBATCH_WORKER_URL:?}
+      POKEBATCH_WORKER_TOKEN: ${POKEBATCH_WORKER_TOKEN:?}
+      POKEBATCH_VOICE_ORIGIN: https://${POKEBATCH_HOST:?}
+      POKEBATCH_VOICE_USER: ${OWNER_LOGIN:?}
+      OWNER_IPS: ${OWNER_IPS:?}
+      CADDY_PEER: ${CADDY_PEER:?}
+    volumes:
+      - ./data:/srv/pokebatch/data
+      - ./notes:/srv/pokebatch/notes
+    networks: [caddy_default]
+    labels:
+      caddy: ${POKEBATCH_HOST:?}
+      caddy.@owner.remote_ip: ${OWNER_IPS:?}
+      caddy.@blocked.not.remote_ip: ${OWNER_IPS:?}
+      caddy.respond: "@blocked 403"
+      caddy.reverse_proxy: "@owner {{upstreams 8795}}"
+      caddy.request_body.max_size: 32MB
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+networks:
+  caddy_default:
+    external: true
